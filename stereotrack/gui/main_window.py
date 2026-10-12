@@ -193,6 +193,10 @@ class MainWindow(QMainWindow):
         t = mb.addMenu("&Tools")
         self._act(t, "Stereo calibration wizard…", self.calibration_wizard)
         self._act(t, "Convert a MATLAB calibration to JSON…", self.convert_calibration)
+        self.gpu_act = self._act(t, "Use the GPU for video views", self.toggle_gpu)
+        self.gpu_act.setCheckable(True)
+        from .widgets import gpu_video_enabled
+        self.gpu_act.setChecked(gpu_video_enabled())
         hm = mb.addMenu("&Help")
         self._act(hm, "User guide", self.open_guide, QKeySequence.HelpContents)
         self._act(hm, "Keyboard shortcuts", self.show_shortcuts)
@@ -263,14 +267,14 @@ class MainWindow(QMainWindow):
     def set_project(self, p: Project, page: str | None = None):
         self.project = p
         self.results = None
-        if p.runs:
-            last = p.runs[-1]
-            if os.path.isfile(os.path.join(last, "run.json")):
-                try:
-                    from stereotrack.core.results import RunResults
-                    self.results = RunResults.load(last)
-                except Exception:  # noqa: BLE001
-                    self.results = None
+        from stereotrack.core.pipeline import run_status
+        done = [r for r in p.runs if run_status(r) == "complete" and os.path.isfile(os.path.join(r, "run.json"))]
+        if done:
+            try:
+                from stereotrack.core.results import RunResults
+                self.results = RunResults.load(done[-1])
+            except Exception:  # noqa: BLE001
+                self.results = None
         if p.path:
             self._add_recent(p.path)
         self.project_changed.emit()
@@ -464,6 +468,12 @@ class MainWindow(QMainWindow):
         if out:
             cal.save_json(out)
             self.statusBar().showMessage("Written " + out, 5000)
+
+    def toggle_gpu(self, on):
+        self.settings.setValue("gpu_video", bool(on))
+        QMessageBox.information(self, "Video rendering", "Restart StereoTrack for the change to take effect.\n\n"
+                                "The GPU draws full-resolution frames many times faster; switch it off only if videos "
+                                "show as black or flicker (some remote-desktop sessions and virtual machines).")
 
     def open_guide(self):
         from .help import guide_path

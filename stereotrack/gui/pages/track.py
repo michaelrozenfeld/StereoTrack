@@ -228,10 +228,29 @@ class TrackPage(Page):
     def _failed(self, msg, tb):
         self.task = None
         self.cancel_btn.setEnabled(False)
+        self.results_btn.setEnabled(False)
         self._summary()
         self.log.appendPlainText(("Stopped: " if msg == "Cancelled." else "Error: ") + msg)
         if msg != "Cancelled.":
             self.ctx.error("Tracking failed", msg, tb)
+        self._offer_cleanup(msg == "Cancelled.")
+
+    def _offer_cleanup(self, cancelled: bool):
+        """An incomplete run folder holds partial files: offer to delete it."""
+        d = self._run_dir
+        if not d or not os.path.isdir(d):
+            return
+        what = "cancelled" if cancelled else "stopped by an error"
+        r = QMessageBox.question(self, "Incomplete run", f"The run was {what}, so its folder holds incomplete files:\n{d}"
+                                 "\n\nDelete the folder?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if r == QMessageBox.Yes:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+            self.log.appendPlainText("Incomplete run folder deleted.")
+            self.open_btn.setEnabled(False)
+            self._run_dir = None
+        else:
+            self.log.appendPlainText("Incomplete run kept (marked in its status.json; not listed under Results).")
 
     def cancel(self):
         if self.task is not None:

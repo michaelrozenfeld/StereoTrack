@@ -240,7 +240,7 @@ def write_normal_overlay(path, cam, cal, of, R, s, res, progress=None, cancel=No
                     draw_circle(img, q[j], 8, RED, 2)
                     draw_text(img, (q[j, 0] + 8, q[j, 1] - 8), s.points[j], scale=0.6, box_alpha=0.5)
                 draw_line(img, start[r], end[r], GREEN, 4)
-                draw_plus(img, start[r], GREEN, 10, 2)
+                draw_plus(img, start[r], GREEN, 10)
                 draw_text(img, (20, 20), f"EE deviation: {res.deviation_deg[r]:.2f} deg", scale=0.9, thickness=2, box_alpha=0.65)
             vw.write(img)
             if progress and k % 50 == 0:

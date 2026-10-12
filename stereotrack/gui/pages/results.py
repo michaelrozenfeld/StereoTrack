@@ -215,7 +215,8 @@ class ResultsPage(Page):
         p = self.project
         self.run_box.blockSignals(True)
         self.run_box.clear()
-        runs = [r for r in (p.runs if p else []) if os.path.isfile(os.path.join(r, "run.json"))]
+        from stereotrack.core.pipeline import run_status
+        runs = [r for r in (p.runs if p else []) if os.path.isfile(os.path.join(r, "run.json")) and run_status(r) == "complete"]
         if self.R and self.R.run_dir and all(os.path.normcase(self.R.run_dir) != os.path.normcase(r) for r in runs):
             runs.append(self.R.run_dir)
         for r in runs[::-1]:
@@ -358,11 +359,11 @@ class ResultsPage(Page):
                         b = c.templateBox[k, m]
                         v.add_rect(b[0], b[1], b[2], b[3], "#00ffff", 1.2)
                     interp = not np.isfinite(c.X[k, m])
-                    v.add_marker(X[k, m], Y[k, m], "#f4a261" if interp else "#00ff00", "+", 14, 2)
+                    v.add_cross(X[k, m], Y[k, m], "#f4a261" if interp else "#00ff00", 16)
                     txt = name + ("  (filled)" if interp else ("" if fl == 0 else f"  {FLAG_NAMES[fl]}"))
                     v.add_text(X[k, m] + 12, Y[k, m] - 12, txt, col)
                 elif np.isfinite(c.predX[k, m]):
-                    v.add_marker(c.predX[k, m], c.predY[k, m], theme.BAD, "x", 14, 2)
+                    v.add_cross(c.predX[k, m], c.predY[k, m], theme.BAD, 14, diagonal=True)
                     v.add_text(c.predX[k, m] + 12, c.predY[k, m] - 12, f"{name}: {FLAG_NAMES[fl]}", theme.BAD)
                 if fl not in (0, 8):
                     info.append(f"Cam{c.camera} {name}: {FLAG_NAMES[fl]}")

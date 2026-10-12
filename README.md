@@ -48,6 +48,6 @@ two template scales within 0.00005 NCC of each other) can go either way.
 stereotrack/core/   Qt-free translation of the MATLAB pipeline (tracker, stereo, exports, analyses, calibration)
 stereotrack/gui/    PySide6 + pyqtgraph desktop app
 stereotrack/cli.py  headless: run / import-matlab / reconstruct / summary
-tests/              unit + synthetic tests, MATLAB parity scripts, GUI smoke and flow drivers
+tests/              unit, synthetic, frame-exact video, MATLAB parity and offscreen GUI tests (pytest, pytest-qt)
 packaging/          PyInstaller spec, Inno Setup script, build.ps1, icon
 ```

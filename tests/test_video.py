@@ -33,11 +33,9 @@ def _opencv_hashes(path):
     return out
 
 
-@pytest.fixture(scope="module")
-def synthetic_video(tmp_path_factory):
-    """A 240-frame video whose frames are all different, with a frame number
+def _write_synthetic(p: str) -> str:
+    """A 240-frame 320x240 video whose frames all differ, with the frame number
     drawn on each, written with an inter-frame codec (keyframes far apart)."""
-    p = str(tmp_path_factory.mktemp("vid") / "synthetic.mp4")
     rng = np.random.default_rng(0)
     base = (rng.random((240, 320, 3)) * 255).astype(np.uint8)
     with VideoWriter(p, 30.0, (320, 240), quality="compact") as w:
@@ -46,6 +44,11 @@ def synthetic_video(tmp_path_factory):
             cv2.putText(f, str(k), (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 4)
             w.write(f)
     return p
+
+
+@pytest.fixture(scope="module")
+def synthetic_video(tmp_path_factory):
+    return _write_synthetic(str(tmp_path_factory.mktemp("vid") / "synthetic.mp4"))
 
 
 def _check(path, n_random=40):

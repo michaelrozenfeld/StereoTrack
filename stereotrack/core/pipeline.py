@@ -78,7 +78,8 @@ def track_camera(job: CameraJob, frame_range=None, progress: ProgressFn | None =
                  cancel: threading.Event | None = None, keep_first=True):
     """Track every point through one video, reading frames sequentially.
     Returns (CameraResult, start_frame_image)."""
-    cfg = job.config
+    import copy
+    cfg = copy.deepcopy(job.config)          # never modify the caller's config
     info = probe(job.video_path)
     start = frame_range[0] if frame_range else 0
     stop = frame_range[1] + 1 if frame_range else None
@@ -213,11 +214,53 @@ def make_run_dir(base: str) -> str:
     return d
 
 
+STATUS_FILE = "status.json"
+
+
+def write_status(run_dir: str, status: str, message: str = ""):
+    """status.json: 'running' while a run is in progress, then 'complete',
+    'cancelled' or 'failed' (with the error)."""
+    import json
+    try:
+        with open(os.path.join(run_dir, STATUS_FILE), "w", encoding="utf-8") as f:
+            json.dump({"status": status, "message": message,
+                       "time": _dt.datetime.now().isoformat(timespec="seconds")}, f, indent=2)
+    except OSError:
+        pass
+
+
+def run_status(run_dir: str) -> str:
+    """'complete', 'running', 'cancelled', 'failed', or 'missing'. Runs made
+    before status files existed count as complete if their results exist."""
+    import json
+    try:
+        with open(os.path.join(run_dir, STATUS_FILE), "r", encoding="utf-8") as f:
+            return json.load(f).get("status", "missing")
+    except (OSError, ValueError):
+        return "complete" if os.path.isfile(os.path.join(run_dir, "run.json")) else "missing"
+
+
 def run_tracking(jobs: list[CameraJob], settings: RunSettings, run_dir: str,
                  calibration: StereoCalibration | None = None, output_frame: OutputFrame | None = None,
                  progress: ProgressFn | None = None, cancel: threading.Event | None = None,
                  scale=None) -> RunResults:
-    """Track, check, export. Writes into run_dir (created if needed)."""
+    """Track, check, export. Writes into run_dir (created if needed) and marks
+    the run's status.json complete, cancelled or failed."""
+    os.makedirs(run_dir, exist_ok=True)
+    write_status(run_dir, "running")
+    try:
+        R = _run_tracking(jobs, settings, run_dir, calibration, output_frame, progress, cancel, scale)
+    except Cancelled:
+        write_status(run_dir, "cancelled")
+        raise
+    except BaseException as e:
+        write_status(run_dir, "failed", f"{type(e).__name__}: {e}")
+        raise
+    write_status(run_dir, "complete")
+    return R
+
+
+def _run_tracking(jobs, settings, run_dir, calibration, output_frame, progress, cancel, scale) -> RunResults:
     t_start = time.time()
     progress = progress or (lambda f, m: None)
     cancel = cancel or threading.Event()
@@ -319,8 +362,8 @@ def run_tracking(jobs: list[CameraJob], settings: RunSettings, run_dir: str,
     R.elapsed_s = time.time() - t_start
     R.save(run_dir)          # results are safe before the (slow) videos
 
-    from .overlays import VideoWriter, write_flagged_video, write_tracking_video
-    VideoWriter.quality = settings.videoQuality
+    from .overlays import write_flagged_video, write_tracking_video
+    vq = settings.videoQuality
     v0 = w_track + 0.02
     vids = []
     if settings.trackingVideos:
@@ -334,9 +377,10 @@ def run_tracking(jobs: list[CameraJob], settings: RunSettings, run_dir: str,
         sub = lambda x, m, i=i: progress(v0 + span * (i + x), m)  # noqa: E731
         try:
             if kind == "track":
-                write_tracking_video(os.path.join(run_dir, f"Cam{c.camera}_trackingOverlay.mp4"), c.video_path, c, names, sub, cancel)
+                write_tracking_video(os.path.join(run_dir, f"Cam{c.camera}_trackingOverlay.mp4"), c.video_path, c, names, sub, cancel,
+                                     quality=vq)
             else:
-                write_flagged_video(os.path.join(run_dir, "FlaggedSegments.mp4"), R, keep, sub, cancel)
+                write_flagged_video(os.path.join(run_dir, "FlaggedSegments.mp4"), R, keep, sub, cancel, quality=vq)
         except IOError as e:
             R.warnings.append(str(e))
 

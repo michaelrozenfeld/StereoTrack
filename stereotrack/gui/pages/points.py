@@ -432,7 +432,7 @@ class PointsPage(Page):
                 S = 2 * int(round_half_away(pc.size_px * (1 + 2 * params.templatePad) / 2)) + 1
             else:
                 S = pc.feature_template_px or 41
-            v.add_marker(x, y, col, "+", 16 if sel else 12, 2)
+            v.add_cross(x, y, col, 18 if sel else 14)
             if self.show_tpl.isChecked():
                 v.add_rect(x - S / 2, y - S / 2, S, S, "#00ffff80", 1)
                 v.add_rect(x - R, y - R, 2 * R, 2 * R, "#ffff0080", 1, Qt.DashLine)

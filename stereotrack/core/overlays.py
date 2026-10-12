@@ -37,13 +37,11 @@ class VideoWriter:
     41 dB, ~250 kB per frame, plays in browsers and PowerPoint). Each falls back
     to the other when unavailable."""
 
-    quality = DEFAULT_VIDEO_QUALITY   # set by the pipeline from the run settings
-
     def __init__(self, path: str, fps: float, size: tuple[int, int], quality: str | None = None):
         self.path = path
         self.size = size
         self._w = None
-        q = quality or VideoWriter.quality
+        q = quality or DEFAULT_VIDEO_QUALITY
         h264 = ([(cv2.CAP_MSMF, "H264")] if sys.platform == "win32" else []) + [(cv2.CAP_FFMPEG, "avc1")]
         mp4v = [(cv2.CAP_FFMPEG, "mp4v")]
         attempts = h264 + mp4v if q == "h264" else mp4v + h264
@@ -107,14 +105,14 @@ def draw_rect(img, box_xywh, color, thickness=2):
     cv2.rectangle(img, p0, p1, color, thickness, cv2.LINE_AA, shift=4)
 
 
-def draw_plus(img, xy, color, size=6, thickness=2):
+def draw_plus(img, xy, color, size=8, thickness=1):
     x, y = _pt(xy)
     s = size * 16
     cv2.line(img, (x - s, y), (x + s, y), color, thickness, cv2.LINE_AA, shift=4)
     cv2.line(img, (x, y - s), (x, y + s), color, thickness, cv2.LINE_AA, shift=4)
 
 
-def draw_x(img, xy, color, size=10, thickness=2):
+def draw_x(img, xy, color, size=8, thickness=1):
     x, y = _pt(xy)
     s = size * 16
     cv2.line(img, (x - s, y - s), (x + s, y + s), color, thickness, cv2.LINE_AA, shift=4)
@@ -138,22 +136,22 @@ def annotate_tracking(img, cam_result, k: int, names, label_prefix=""):
         if np.isfinite(X[m]):
             b = cam_result.templateBox[k, m]
             draw_rect(img, b, CYAN, 2)
-            draw_plus(img, (X[m], Y[m]), GREEN, 6, 2)
+            draw_plus(img, (X[m], Y[m]), GREEN)
             draw_text(img, (b[0] - 1, max(b[1] - 26, 0)), name, CYAN, 0.6, 1)
         else:
             p = (cam_result.predX[k, m], cam_result.predY[k, m])
             if np.isfinite(p[0]):
-                draw_x(img, p, RED, 10, 2)
+                draw_x(img, p, RED)
                 draw_text(img, (p[0] + 12, p[1] - 12), f"{name}: {FLAG_NAMES[cam_result.flag[k, m]]}", RED, 0.6, 1)
     draw_text(img, (10, 10), f"{label_prefix}Cam{cam_result.camera}  frame {k}", WHITE, 1.0, 2)
     return img
 
 
-def write_tracking_video(path, video_path, cam_result, names, progress=None, cancel=None):
+def write_tracking_video(path, video_path, cam_result, names, progress=None, cancel=None, quality=None):
     """Full-length overlay video of one camera (every frame, full resolution)."""
     from .video import iter_frames, probe
     info = probe(video_path)
-    with VideoWriter(path, info.fps or 30.0, (info.width, info.height)) as vw:
+    with VideoWriter(path, info.fps or 30.0, (info.width, info.height), quality) as vw:
         for k, img in iter_frames(video_path, 0, cam_result.n_frames):
             if cancel is not None and cancel.is_set():
                 return
@@ -162,7 +160,7 @@ def write_tracking_video(path, video_path, cam_result, names, progress=None, can
                 progress(k / max(cam_result.n_frames, 1), f"Camera {cam_result.camera} tracking video: frame {k} of {cam_result.n_frames}")
 
 
-def write_flagged_video(path, results, keep: np.ndarray, progress=None, cancel=None):
+def write_flagged_video(path, results, keep: np.ndarray, progress=None, cancel=None, quality=None):
     """Side-by-side Cam1 | Cam2 video of the kept frames (0-based indices) with
     each point's search window (yellow), position and label, and the reason
     it is flagged. Single camera: one tile."""
@@ -218,7 +216,7 @@ def write_flagged_video(path, results, keep: np.ndarray, progress=None, cancel=N
             if is_keep[k]:
                 frame = np.hstack(tiles)
                 if vw is None:
-                    vw = VideoWriter(path, 10, (frame.shape[1], frame.shape[0]))
+                    vw = VideoWriter(path, 10, (frame.shape[1], frame.shape[0]), quality)
                 vw.write(frame)
                 if progress:
                     progress(k / max(keep.max(), 1), f"Flagged-segment video: frame {k}")

@@ -103,6 +103,8 @@ class TunePage(Page):
         rl = QVBoxLayout(rw)
         rl.setContentsMargins(6, 0, 4, 0)
         s = Card("Settings")
+        self.which = label("", dim=True)
+        s.lay.addWidget(self.which)
         f = QFormLayout()
         self.search = QSlider(Qt.Horizontal)
         self.search.setRange(10, 150)
@@ -133,6 +135,10 @@ class TunePage(Page):
         self.recovery = QComboBox()
         self.recovery.addItems(["Points move together (rigid)", "Independent points"])
         self.recovery.setToolTip(TIPS["recovery"])
+        self.unlink = QCheckBox("Different settings for each camera")
+        self.unlink.setToolTip("Off: both cameras use the same settings. On: each camera has its own (as MATLAB's Step 1, "
+                               "run once per camera); the panel then edits the camera shown in the tab above.")
+        self.unlink.toggled.connect(self._unlink_changed)
         self.override = QCheckBox("Set search half-size in pixels per camera")
         self.ov1 = dspin(18, 2, 2000, 1, 1, " px (Cam1)")
         self.ov2 = dspin(18, 2, 2000, 1, 1, " px (Cam2)")
@@ -145,6 +151,7 @@ class TunePage(Page):
         af.addRow("Refresh current ≥", self.upd)
         af.addRow("Exclusion / collision", self.excl)
         af.addRow("Lost-point recovery", self.recovery)
+        af.addRow(self.unlink)
         af.addRow(self.override)
         af.addRow("", self.ov1)
         af.addRow("", self.ov2)
@@ -196,10 +203,43 @@ class TunePage(Page):
         self._loading = False
 
     # -- settings <-> project -----------------------------------------------------------------
+    def _params_obj(self):
+        """The settings the panel edits: the active camera's own when cameras
+        are unlinked, otherwise the shared ones."""
+        p = self.project
+        if p.per_camera_params:
+            if self.cam not in p.per_camera_params:
+                import copy
+                p.per_camera_params[self.cam] = copy.deepcopy(p.params)
+            return p.per_camera_params[self.cam]
+        return p.params
+
+    def _unlink_changed(self, on):
+        if self._loading:
+            return
+        import copy
+        p = self.project
+        if on:
+            p.per_camera_params = {c: copy.deepcopy(p.params) for c in p.camera_ids}
+        else:
+            if p.per_camera_params:
+                p.params = copy.deepcopy(self._params_obj())
+            p.per_camera_params = None
+        self.ctx.mark_dirty()
+        self._load_settings()
+        self._reconfigure()
+
     def _load_settings(self):
         p = self.project
-        q = p.params
+        q = self._params_obj()
         self._loading = True
+        unlinked = bool(p.per_camera_params) and not p.single_camera
+        self.unlink.setChecked(unlinked)
+        self.unlink.setVisible(not p.single_camera)
+        self.which.setText(f"<b style='color:{theme.WARN}'>Editing Camera {self.cam}'s own settings</b> (cameras have "
+                           "different settings; see Advanced)" if unlinked else
+                           ("Same settings for both cameras." if not p.single_camera else ""))
+        self.which.setTextFormat(Qt.RichText)
         self.search.setValue(int(round(p.search_factor * 100)))
         self.ncc.setValue(q.nccMin)
         self.margin.setValue(q.marginMin)
@@ -220,7 +260,7 @@ class TunePage(Page):
 
     def _store_settings(self):
         p = self.project
-        q = p.params
+        q = self._params_obj()
         q.nccMin = self.ncc.value()
         q.marginMin = self.margin.value()
         q.maxCoast = self.coast.value()
@@ -268,6 +308,7 @@ class TunePage(Page):
         p = self.project
         d = TrackParams()
         p.params = d
+        p.per_camera_params = None
         p.search_factor = 0.4
         p.search_override_px = {}
         self._load_settings()
@@ -294,6 +335,7 @@ class TunePage(Page):
 
     def _tab(self, i):
         self.cam = i + 1
+        self._load_settings()
         self._reconfigure()
 
     def _reconfigure(self):
@@ -355,12 +397,12 @@ class TunePage(Page):
                 R = o.R[m]
                 px, py = o.pred[m]
                 v.add_rect(px - R, py - R, 2 * R, 2 * R, "#ffff00", 1.2)
-                v.add_marker(px, py, "#ff00ff", "+", 12, 1.5)
+                v.add_cross(px, py, "#ff00ff", 10)
                 ok = np.isfinite(o.xy[m, 0])
                 if ok:
                     b = o.box[m]
                     v.add_rect(b[0], b[1], b[2], b[3], "#00ffff", 1.2)
-                    v.add_circle(o.xy[m, 0], o.xy[m, 1], 3, "#00ff00", 2)
+                    v.add_cross(o.xy[m, 0], o.xy[m, 1], "#00ff00", 14)
                 col = "#52ff8a" if ok else theme.BAD
                 v.add_text(px + R + 4, py - R, f"{names[m]}  NCC {o.peak[m]:.2f}  {FLAG_NAMES[o.flag[m]]}", col, anchor=(0, 0))
         upto = r["upto"]

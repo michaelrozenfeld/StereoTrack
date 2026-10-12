@@ -238,8 +238,7 @@ class Scale2DPanel(QWidget):
         v.clear_overlay()
         n = len(self.pts)
         for i, q in enumerate(self.pts):
-            v.add_marker(q[0], q[1], theme.ACCENT, "+", 22, 2)
-            v.add_circle(q[0], q[1], 6, theme.ACCENT, 1.5)
+            v.add_cross(q[0], q[1], theme.ACCENT, 24)
             v.add_text(q[0] + 10, q[1] - 10, f"P{i + 1}", theme.ACCENT)
         if n == 2:
             a, b = self.pts

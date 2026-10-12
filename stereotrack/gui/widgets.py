@@ -123,26 +123,100 @@ class Collapsible(QWidget):
         return w
 
 
+def gpu_video_enabled() -> bool:
+    """OpenGL rendering for the video views (scaling 1080p frames on the CPU
+    manages only a few frames per second). Off on platforms without a GPU
+    context, when STEREOTRACK_NO_GL is set, or when switched off in Tools."""
+    import os
+    from PySide6.QtCore import QSettings
+    from PySide6.QtGui import QGuiApplication
+    if os.environ.get("STEREOTRACK_NO_GL"):
+        return False
+    if QGuiApplication.platformName() in ("offscreen", "minimal", "vnc"):
+        return False
+    v = QSettings("LE-RRO", "StereoTrack").value("gpu_video", True)
+    return v not in (False, "false", "0", 0)
+
+
+class FrameItem(pg.GraphicsObject):
+    """Shows a BGR (or grey) uint8 frame without converting it: Qt reads the
+    numpy buffer directly (QImage Format_BGR888), at full resolution."""
+
+    def __init__(self):
+        super().__init__()
+        self._qimg = None
+        self._buf = None
+        self._rect = QRectF(0, 0, 1, 1)
+
+    def set_array(self, a: np.ndarray | None):
+        from PySide6.QtGui import QImage
+        if a is None:
+            self._qimg = self._buf = None
+        else:
+            a = np.ascontiguousarray(a)
+            h, w = a.shape[:2]
+            fmt = QImage.Format_Grayscale8 if a.ndim == 2 else QImage.Format_BGR888
+            self._buf, self._qimg = a, QImage(a.data, w, h, a.strides[0], fmt)   # buffer kept alive
+            if self._rect.width() != w or self._rect.height() != h:
+                self.prepareGeometryChange()
+                self._rect = QRectF(0, 0, w, h)
+        self.update()
+
+    def boundingRect(self):
+        return self._rect
+
+    def paint(self, p, *args):
+        if self._qimg is not None:
+            p.drawImage(self._rect, self._qimg)
+
+
+def _cross_path(half: float, diagonal: bool = False):
+    from PySide6.QtGui import QPainterPath
+    path = QPainterPath()
+    if diagonal:
+        path.moveTo(-half, -half)
+        path.lineTo(half, half)
+        path.moveTo(-half, half)
+        path.lineTo(half, -half)
+    else:
+        path.moveTo(-half, 0)
+        path.lineTo(half, 0)
+        path.moveTo(0, -half)
+        path.lineTo(0, half)
+    return path
+
+
 class VideoView(pg.GraphicsLayoutWidget):
     """A frame with overlays, in MATLAB pixel coordinates: the centre of the
     top-left pixel is (1, 1). Wheel zooms, right/middle-drag pans, double
-    click fits. Emits clicked(x, y) for left clicks (not drags)."""
+    click fits. Emits clicked(x, y) for left clicks (not drags).
+
+    Rendering is on the GPU when available, and overlay items are reused from
+    frame to frame (clear_overlay hides them; add_* shows and updates them),
+    so playback runs at full resolution."""
 
     clicked = Signal(float, float)
     hovered = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.gpu = False
+        if gpu_video_enabled():
+            try:
+                self.useOpenGL(True)
+                self.gpu = True
+            except Exception:  # noqa: BLE001 - fall back to the CPU renderer
+                pass
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.vb = self.addViewBox()
         self.vb.setAspectLocked(True)
         self.vb.invertY(True)
         self.vb.setMenuEnabled(False)
-        self.img = pg.ImageItem()
+        self.img = FrameItem()
         self.img.setPos(0.5, 0.5)
         self.vb.addItem(self.img)
-        self._overlay: list = []
-        self._persistent: list = []
+        self._pool: dict[str, list] = {}
+        self._used: dict[str, int] = {}
         self._shape = None
         self.scene().sigMouseClicked.connect(self._on_click)
         self.scene().sigMouseMoved.connect(self._on_move)
@@ -153,12 +227,11 @@ class VideoView(pg.GraphicsLayoutWidget):
 
     def set_frame(self, frame_bgr: np.ndarray | None, fit: bool = False):
         if frame_bgr is None:
-            self.img.clear()
+            self.img.set_array(None)
             self.placeholder.setVisible(True)
             return
         self.placeholder.setVisible(False)
-        rgb = frame_bgr[..., ::-1] if frame_bgr.ndim == 3 else frame_bgr
-        self.img.setImage(np.ascontiguousarray(rgb), autoLevels=False, levels=(0, 255))
+        self.img.set_array(frame_bgr)
         new_shape = frame_bgr.shape[:2]
         if fit or new_shape != self._shape:
             self._shape = new_shape
@@ -188,51 +261,98 @@ class VideoView(pg.GraphicsLayoutWidget):
             p = self.vb.mapSceneToView(pos)
             self.hovered.emit(p.x(), p.y())
 
-    # -- overlays ---------------------------------------------------------------
+    # -- overlays (pooled) ---------------------------------------------------------------
     def clear_overlay(self):
-        for it in self._overlay:
-            self.vb.removeItem(it)
-        self._overlay = []
+        for kind, items in self._pool.items():
+            for it in items[:self._used.get(kind, 0)]:
+                it.setVisible(False)
+            self._used[kind] = 0
 
-    def _add(self, it):
-        self.vb.addItem(it)
-        self._overlay.append(it)
+    def _take(self, kind, factory):
+        items = self._pool.setdefault(kind, [])
+        i = self._used.get(kind, 0)
+        if i < len(items):
+            it = items[i]
+        else:
+            it = factory()
+            self.vb.addItem(it)
+            items.append(it)
+        self._used[kind] = i + 1
+        it.setVisible(True)
         return it
 
-    def add_rect(self, x0, y0, w, h, color, width=1.5, style=Qt.SolidLine):
-        r = QGraphicsRectItem(x0, y0, w, h)
+    @staticmethod
+    def _pen(color, width, style=Qt.SolidLine):
         pen = QPen(QColor(color), width)
         pen.setCosmetic(True)
         pen.setStyle(style)
-        r.setPen(pen)
-        return self._add(r)
+        return pen
+
+    def add_rect(self, x0, y0, w, h, color, width=1.5, style=Qt.SolidLine):
+        r = self._take("rect", QGraphicsRectItem)
+        r.setRect(x0, y0, w, h)
+        r.setPen(self._pen(color, width, style))
+        return r
 
     def add_circle(self, x, y, radius, color, width=1.5, fill=None):
-        e = QGraphicsEllipseItem(x - radius, y - radius, 2 * radius, 2 * radius)
-        pen = QPen(QColor(color), width)
-        pen.setCosmetic(True)
-        e.setPen(pen)
-        if fill:
-            e.setBrush(QBrush(QColor(fill)))
-        return self._add(e)
+        e = self._take("circle", QGraphicsEllipseItem)
+        e.setRect(x - radius, y - radius, 2 * radius, 2 * radius)
+        e.setPen(self._pen(color, width))
+        e.setBrush(QBrush(QColor(fill)) if fill else QBrush(Qt.NoBrush))
+        return e
 
-    def add_marker(self, x, y, color, symbol="+", size=14, width=2):
-        s = pg.ScatterPlotItem([x], [y], symbol=symbol, size=size, pen=pg.mkPen(color, width=width),
-                               brush=pg.mkBrush(color) if symbol in ("o", "s", "t") else None)
-        return self._add(s)
+    def add_cross(self, x, y, color, size=14, width=1.0, diagonal=False):
+        """Hairline + (or x) of constant on-screen size, centred exactly on (x, y)."""
+        from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem
+
+        def make():
+            it = QGraphicsPathItem()
+            it.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+            it.setZValue(10)
+            it.half = None
+            return it
+        it = self._take("xcross" if diagonal else "cross", make)
+        half = size / 2
+        if it.half != half:
+            it.setPath(_cross_path(half, diagonal))
+            it.half = half
+        it.setPen(self._pen(color, width))
+        it.setPos(x, y)
+        return it
+
+    def add_marker(self, x, y, color, symbol="+", size=14, width=1.0):
+        if symbol == "+":
+            return self.add_cross(x, y, color, size)
+        if symbol == "x":
+            return self.add_cross(x, y, color, size, diagonal=True)
+        s = self._take("scatter_" + symbol, pg.ScatterPlotItem)
+        s.setData([x], [y], symbol=symbol, size=size, pen=pg.mkPen(color, width=width),
+                  brush=pg.mkBrush(color) if symbol in ("o", "s", "t") else None)
+        return s
 
     def add_line(self, xs, ys, color, width=1.5, style=Qt.SolidLine):
-        pen = pg.mkPen(color, width=width, style=style)
-        it = pg.PlotDataItem(np.asarray(xs, float), np.asarray(ys, float), pen=pen, connect="finite")
-        return self._add(it)
+        it = self._take("line", pg.PlotDataItem)
+        it.setData(np.asarray(xs, float), np.asarray(ys, float), connect="finite")
+        it.setPen(pg.mkPen(color, width=width, style=style))
+        return it
 
     def add_text(self, x, y, text, color=theme.FG, anchor=(0, 1), bg="#000000a0", size=9, bold=True):
-        t = pg.TextItem(text, color=color, anchor=anchor, fill=pg.mkBrush(bg) if bg else None)
-        f = QFont("Segoe UI", size)
-        f.setBold(bold)
-        t.setFont(f)
+        def make():
+            t = pg.TextItem("")
+            t.setZValue(11)
+            t.fontkey = None
+            return t
+        t = self._take("text", make)
+        if t.fontkey != (size, bold):
+            f = QFont("Segoe UI", size)
+            f.setBold(bold)
+            t.setFont(f)
+            t.fontkey = (size, bold)
+        t.setText(text, color=color)
+        t.fill = pg.mkBrush(bg) if bg else pg.mkBrush(None)
+        t.setAnchor(anchor)
         t.setPos(x, y)
-        return self._add(t)
+        return t
 
 
 class FlagStrip(QWidget):
