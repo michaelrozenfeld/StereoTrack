@@ -12,7 +12,7 @@ if (-not (Test-Path $py)) {
 $version = (& $py -c "import stereotrack; print(stereotrack.__version__)").Trim()
 Write-Host "== StereoTrack $version"
 $env:PYTHONPATH = $root
-& $py -m pytest tests\test_core.py -q
+& $py -m pytest -q -m "not slow"
 if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
 & $py packaging\make_icon.py
 & $py -m PyInstaller packaging\stereotrack.spec --noconfirm --distpath dist --workpath build

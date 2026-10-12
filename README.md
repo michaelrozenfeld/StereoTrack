@@ -15,7 +15,7 @@ Windows app. It is a Python translation of the LE-RRO lab's MATLAB tracker (`TM_
 | Installed app | Run `dist\StereoTrack-Setup-1.0.0.exe` (or `dist\StereoTrack\StereoTrack.exe` without installing) |
 | From source | `py -3.13 -m venv .venv`, `.venv\Scripts\pip install -e .[build]`, `.venv\Scripts\python -m stereotrack` |
 | Build | `powershell -ExecutionPolicy Bypass -File packaging\build.ps1` (tests → PyInstaller → Inno Setup installer if installed) |
-| Tests | `.venv\Scripts\python -m pytest tests\test_core.py` |
+| Tests | `.venv\Scripts\python -m pytest` (all, about 4 min; MATLAB parity and GUI tests need `S:\LAB`), or add `-m "not slow"` (about 2 min) |
 
 ## Workflow
 
