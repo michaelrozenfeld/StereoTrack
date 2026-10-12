@@ -630,3 +630,44 @@ class Pill(QLabel):
         col = {"ok": theme.OK, "info": theme.INFO, "warning": theme.WARN, "problem": theme.BAD}.get(level, theme.INFO)
         self.setText(text)
         self.setStyleSheet(f"QLabel {{ color: {col}; border: 1px solid {col}; border-radius: 9px; padding: 1px 8px; }}")
+
+
+class ElidedLabel(QLabel):
+    """One-line label for changing text that never asks for more width: text
+    that does not fit is cut with '…' (full text in the tooltip). A plain
+    QLabel would make Qt widen the whole window to fit its longest text."""
+
+    def __init__(self, text="", dim=False, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+        if dim:
+            self.setProperty("dim", True)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self._elide()
+
+    def text(self):
+        return self._full
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._elide()
+
+    def _elide(self):
+        shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(self.width(), 0))
+        QLabel.setText(self, shown)
+
+    def minimumSizeHint(self):
+        h = super().minimumSizeHint()
+        h.setWidth(0)
+        return h
+
+    def sizeHint(self):
+        h = super().sizeHint()
+        h.setWidth(min(h.width(), 200))
+        return h

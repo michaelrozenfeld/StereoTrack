@@ -19,7 +19,7 @@ from stereotrack.core.video import FrameSource
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Timeline, VideoView, button, label
+from ..widgets import Card, ElidedLabel, Timeline, VideoView, button, label
 
 LEVEL_COL = {"ok": theme.OK, "info": theme.INFO, "warning": theme.WARN, "problem": theme.BAD}
 
@@ -147,9 +147,9 @@ class ResultsPage(Page):
         for w in (self.o_box, self.o_win, self.o_trail, self.o_filled):
             w.toggled.connect(lambda _: self._review(self.timeline.frame))
             opts.addWidget(w)
-        opts.addStretch(1)
-        self.frame_info = label("", dim=True, wrap=False)
-        opts.addWidget(self.frame_info)
+        self.frame_info = ElidedLabel("", dim=True)
+        self.frame_info.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        opts.addWidget(self.frame_info, 1)
         rl.addLayout(opts)
         self.timeline = Timeline(show_play=True)
         self.timeline.frame_changed.connect(self._review)

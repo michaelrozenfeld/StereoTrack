@@ -191,3 +191,30 @@ def test_failed_and_cancelled_runs_are_marked(tmp_path):
     run_tracking([CameraJob(1, vid, 30.0, cfg)], s, d3)
     assert run_status(d3) == "complete"
     assert cfg.start_frame == 0 and not cfg.templates     # the caller's config is not modified
+
+
+@needs_lab
+def test_long_frame_status_does_not_resize_window(window, qtbot, linear_run):
+    """Regression: the status line under the review video (flags of every
+    point on the current frame) used to widen the whole window as playback
+    hit frames with long messages, pushing Camera 2 off-screen."""
+    p, _ = linear_run
+    window.open_project(p.path)
+    window.show_page("results")
+    qtbot.wait(300)
+    rp = window.pages["results"]
+    w0, v0 = window.width(), rp.views[1].width()
+    long_msg = "   ·   ".join(f"Cam{c} point{m}: ambiguous" for c in (1, 2) for m in range(12))
+    for _ in range(3):
+        rp.frame_info.setText("t = 1.0000 s   " + long_msg)
+        qtbot.wait(100)
+    assert window.width() == w0, f"window grew from {w0} to {window.width()} px"
+    assert abs(rp.views[1].width() - v0) <= 2
+    assert rp.frame_info.toolTip().endswith("ambiguous")      # full text still available
+    tl = rp.timeline
+    tl.set_frame(0)
+    tl.speed.setCurrentIndex(6)                                 # Max: every frame, as fast as possible
+    tl.toggle_play()
+    qtbot.waitUntil(lambda: not tl.playing, timeout=60000)      # plays to the end of the 400 frames
+    assert tl.frame == 399
+    assert window.width() == w0 and abs(rp.views[1].width() - v0) <= 2, "window resized during playback"
