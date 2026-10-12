@@ -165,6 +165,7 @@ class TrackPage(Page):
             f"<tr><td>Frames</td><td><b>{max(n_track, 0)}</b> per camera (from frame {p.start_frame})</td></tr>"
             f"<tr><td>Stereo 3D</td><td>{stereo}</td></tr>"
             f"<tr><td>Template update</td><td>{p.params.updateMode}, min NCC {p.params.nccMin:.2f}</td></tr>"
+            f"<tr><td>Robust prediction</td><td>{'on' if any(p.params_for(c).robust for c in p.camera_ids) else 'off (MATLAB behaviour)'}</td></tr>"
             f"<tr><td>Output</td><td>{p.runs_dir}\\Run_&lt;date-time&gt;</td></tr>"
             f"<tr><td>Estimated time</td><td>about {max(est / 60, 0.1):.1f} min</td></tr></table>"
             + "".join(f"<p style='color:{theme.WARN}'>⚠ {m}</p>" for m in problems))

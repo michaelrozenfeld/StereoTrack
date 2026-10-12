@@ -55,6 +55,10 @@ class TrackParams:
     exclusionFactor: float = 0.5    # exclusion radius and collision distance, fraction of the diameter
     recovery: str = "rigid"         # 'rigid': lost points follow the others' mean motion (delta EE);
                                     # 'independent': they keep their own extrapolation
+    # Robust prediction (not in the MATLAB code; off = MATLAB behaviour):
+    robust: bool = False            # a 'jump' or 'reacquired' step does not set the velocity, and the
+                                    # search keeps growing when every point of the camera is lost
+    lostSearchMax: float = 4.0      # robust: the lost-point window grows up to this many search half-sizes
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -235,6 +239,10 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
     are predicted to have moved with the mean motion of the points just
     matched (recovery = 'rigid', the MATLAB behaviour for a translating end
     effector). Positions are committed only after the collision check.
+    With params.robust (an option; off reproduces MATLAB), a 'jump' or
+    'reacquired' step keeps the previous velocity instead of becoming the new
+    one, and when nothing in the camera is tracked the lost points' window
+    keeps growing past 2x up to lostSearchMax.
     The state is updated in place and also returned.
     """
     P = cfg.params
@@ -262,6 +270,12 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
                 if P.recovery == "rigid":
                     lost = idx[gap[idx] > P.maxCoast]
                     o.pred[lost] = st.last[lost] + G - st.lastG[lost]
+            if P.robust and (not moved.any() or P.recovery != "rigid"):
+                # Nothing tracked to steer the lost points by (or independent points): beyond max coast the
+                # window keeps growing instead of stopping at 2x, up to lostSearchMax.
+                lost = idx[gap[idx] > P.maxCoast]
+                grow = 2 + (gap[lost] - 1 - P.maxCoast) / P.maxCoast
+                R[lost] = P.searchHalfPx * np.minimum(grow, max(P.lostSearchMax, 2.0))
         for i in idx:
             avoid = o.xy[np.all(np.isfinite(o.xy), axis=1)] if pss == 2 else None
             best, cur_peak[i], o.scale[i] = match_point(frame, cfg, st, i, o.pred[i], R[i], avoid)
@@ -295,8 +309,15 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
     st.G = G
     for i in np.flatnonzero(np.all(np.isfinite(o.xy), axis=1)):
         st.steps[i] = np.concatenate(([np.hypot(*(o.xy[i] - st.last[i])) / gap[i]], st.steps[i, :-1]))
-        st.prev[i] = st.last[i]
-        st.prevT[i] = st.lastT[i]
+        if P.robust and o.flag[i] in (1, 2):
+            # An abnormal step (sudden jump, or found again after a gap) is not trusted as the velocity:
+            # the next prediction continues with the velocity from before it. A jerk that rebounds then
+            # stays inside the window instead of being extrapolated further.
+            st.prev[i] = o.xy[i] - vel[i]
+            st.prevT[i] = t - 1
+        else:
+            st.prev[i] = st.last[i]
+            st.prevT[i] = st.lastT[i]
         st.last[i] = o.xy[i]
         st.lastT[i] = t
         st.lastG[i] = G

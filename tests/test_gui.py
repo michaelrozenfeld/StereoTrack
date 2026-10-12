@@ -218,3 +218,24 @@ def test_long_frame_status_does_not_resize_window(window, qtbot, linear_run):
     qtbot.waitUntil(lambda: not tl.playing, timeout=60000)      # plays to the end of the 400 frames
     assert tl.frame == 399
     assert window.width() == w0 and abs(rp.views[1].width() - v0) <= 2, "window resized during playback"
+
+
+@needs_lab
+def test_robust_option_in_tune_page(window, qtbot, tmp_path):
+    p = import_project(LINEAR_RESULTS, str(tmp_path))
+    window.open_project(p.path)
+    window.show_page("tune")
+    tp = window.pages["tune"]
+    assert not tp.robust.isChecked() and not tp.lostmax.isEnabled()      # off by default (MATLAB)
+    tp.robust.setChecked(True)
+    tp.lostmax.setValue(6.0)
+    pr = window.project
+    assert pr.params_for(1).robust and pr.params_for(2).lostSearchMax == 6.0 and tp.lostmax.isEnabled()
+    pr.save()
+    from stereotrack.core.project import Project
+    q = Project.load(pr.path)
+    assert q.params.robust and q.params.lostSearchMax == 6.0                # saved with the project
+    tp.timeline.set_frame(60)
+    qtbot.waitUntil(lambda: tp._last is not None and tp._last["frame"] == 60 and tp._last["output"] is not None,
+                    timeout=60000)
+    assert not window.errors

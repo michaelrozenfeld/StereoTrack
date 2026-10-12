@@ -36,6 +36,13 @@ TIPS = {
     "update": "Anchored mode refreshes the current template only while it still matches at least this well (fixed at 0.9 "
               "in the MATLAB code).",
     "excl": "Exclusion radius and collision distance, as a fraction of the diameter (fixed at 0.5 in the MATLAB code).",
+    "robust": "Not in the MATLAB code (off = MATLAB behaviour). A step flagged 'tracked, jump' or 'reacquired' is not "
+              "used as the speed for the next prediction, so a jerk that snaps back stays inside the search window "
+              "instead of being extrapolated away; and when every point of this camera is lost, the search keeps "
+              "growing (up to the limit under Advanced) instead of stopping at twice the normal size. Matches are still "
+              "accepted only when confident and unambiguous.",
+    "lostmax": "Robust prediction: how large the search window may grow, in search half-sizes, while every point of the "
+               "camera is lost. Larger finds points after longer or faster losses, with more risk of matching a neighbour.",
     "recovery": "Points move together: after max coast frames, a lost point's search follows the mean motion of the others "
                 "(right for one rigid, translating body such as a delta end effector — the MATLAB behaviour). Independent: "
                 "each point keeps its own extrapolation (use for points on different links, e.g. a 2RR robot).",
@@ -115,6 +122,9 @@ class TunePage(Page):
         f.addRow("", self.search_lbl)
         self.ncc = dspin(0.7, -1, 0.99, 0.05, 2, "", TIPS["ncc"])
         f.addRow("Strictness (min NCC)", self.ncc)
+        self.robust = QCheckBox("Robust prediction after sudden jumps")
+        self.robust.setToolTip(TIPS["robust"])
+        f.addRow("", self.robust)
         s.lay.addLayout(f)
         adv = Collapsible("Advanced (all parameters)")
         af = QFormLayout()
@@ -151,6 +161,8 @@ class TunePage(Page):
         af.addRow("Refresh current ≥", self.upd)
         af.addRow("Exclusion / collision", self.excl)
         af.addRow("Lost-point recovery", self.recovery)
+        self.lostmax = dspin(4.0, 2.0, 20.0, 0.5, 1, " × search", TIPS["lostmax"])
+        af.addRow("Robust: lost search up to", self.lostmax)
         af.addRow(self.unlink)
         af.addRow(self.override)
         af.addRow("", self.ov1)
@@ -162,6 +174,8 @@ class TunePage(Page):
         for w in (self.ncc, self.margin, self.pad, self.scale, self.upd, self.excl, self.ov1, self.ov2):
             w.valueChanged.connect(self._param_changed)
         self.coast.valueChanged.connect(self._param_changed)
+        self.robust.toggled.connect(self._param_changed)
+        self.lostmax.valueChanged.connect(self._param_changed)
         for w in (self.mode, self.subpix, self.recovery):
             w.currentIndexChanged.connect(self._param_changed)
         self.override.toggled.connect(self._param_changed)
@@ -251,6 +265,9 @@ class TunePage(Page):
         self.upd.setValue(q.updateNccMin)
         self.excl.setValue(q.exclusionFactor)
         self.recovery.setCurrentIndex(0 if q.recovery == "rigid" else 1)
+        self.robust.setChecked(bool(q.robust))
+        self.lostmax.setValue(q.lostSearchMax)
+        self.lostmax.setEnabled(bool(q.robust))
         self.override.setChecked(bool(p.search_override_px))
         self.ov1.setValue(p.search_override_px.get(1, p.params_for(1).searchHalfPx))
         self.ov2.setValue(p.search_override_px.get(2, p.params_for(2).searchHalfPx if not p.single_camera else 18))
@@ -271,6 +288,9 @@ class TunePage(Page):
         q.updateNccMin = self.upd.value()
         q.exclusionFactor = self.excl.value()
         q.recovery = "rigid" if self.recovery.currentIndex() == 0 else "independent"
+        q.robust = self.robust.isChecked()
+        q.lostSearchMax = self.lostmax.value()
+        self.lostmax.setEnabled(q.robust)
         p.search_factor = self.search.value() / 100
         if self.override.isChecked():
             p.search_override_px = {1: self.ov1.value()}
@@ -454,7 +474,15 @@ class TunePage(Page):
         self.svb.addItem(rect)
         self._surf_items.append(rect)
         if np.isfinite(o.xy[i, 0]):
-            sc = pg.ScatterPlotItem([o.xy[i, 0]], [o.xy[i, 1]], symbol="+", size=16, pen=pg.mkPen("k", width=2))
+            from PySide6.QtGui import QPen
+            from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem
+            from ..widgets import _cross_path
+            sc = QGraphicsPathItem(_cross_path(9))          # thin + at the match, constant on-screen size
+            sc.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+            pen = QPen(pg.mkColor("k"), 1)
+            pen.setCosmetic(True)
+            sc.setPen(pen)
+            sc.setPos(o.xy[i, 0], o.xy[i, 1])
             self.svb.addItem(sc)
             self._surf_items.append(sc)
         self.svb.autoRange(padding=0.02)

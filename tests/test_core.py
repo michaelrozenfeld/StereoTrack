@@ -217,3 +217,72 @@ def test_stereo_matches_matlab_values():
     p2 = np.c_[R["cam"][1]["X"][:200, 0], R["cam"][1]["Y"][:200, 0]]
     assert np.allclose(cal.epipolar_distance(p1, p2), R["epipolarPx"][:200, 0], atol=1e-6)
     assert np.allclose(cal.triangulate(p1, p2)[1], R["reprojectionPx"][:200, 0], atol=1e-6)
+
+
+# ---------------------------------------------------------------- robust prediction (option, off by default)
+
+def _track_path(path, d, params, shape=(200, 260)):
+    """Track a single marker along path ((n, 2), NaN = hidden). Returns (xy, flags)."""
+    n = len(path)
+    frame0 = render(shape, [(path[0, 0], path[0, 1], d)])
+    xy0 = fit_disc(frame0, path[0] + 0.7, d)[0]
+    cfg = CameraConfig(camera=1, point_names=["p"], point_type=["marker"], size_px=np.array([float(d)]),
+                       feature_template_px=np.array([np.nan]), initial_xy=xy0[None, :], params=params)
+    make_templates(cfg, frame0)
+    st = initial_state(cfg)
+    out = np.full((n, 2), np.nan)
+    flags = np.zeros(n, int)
+    for k in range(n):
+        p = path[k]
+        fr = frame0 if k == 0 else render(shape, [(p[0], p[1], d)] if np.isfinite(p[0]) else [])
+        st, o = track_frame(st, fr, k + 1, cfg)
+        out[k], flags[k] = o.xy[0], o.flag[0]
+    return out, flags
+
+
+def _jerk_path():
+    """Slow drift, a 14 px jerk in one frame, a 10 px rebound, then drift on
+    (the motion of the delta's end effector at frame 1319 of video4)."""
+    pos = [np.array([80.0, 100.0])]
+    for k in range(1, 40):
+        step = np.array([0.4, 0.2])
+        if k == 20:
+            step = np.array([14.0, -2.0])
+        elif k == 21:
+            step = np.array([-10.0, 1.5])
+        pos.append(pos[-1] + step)
+    return np.array(pos)
+
+
+def test_jerk_with_rebound_matlab_mode_loses_robust_keeps():
+    path = _jerk_path()
+    matlab, _ = _track_path(path, 20, TrackParams(searchHalfPx=16))
+    robust, flags = _track_path(path, 20, TrackParams(searchHalfPx=16, robust=True))
+    assert np.isnan(matlab[25:]).all(), "expected MATLAB mode to lose the point after the rebound (known weakness)"
+    assert np.isfinite(robust).all() and flags[20] == 1        # the jump frame is kept and flagged
+    assert np.max(np.linalg.norm(robust - path, axis=1)) < 0.2
+
+
+def test_all_points_lost_robust_search_keeps_growing():
+    """A marker hidden for 14 frames while moving 3 px/frame reappears 18 px
+    beyond where coasting stops: outside MATLAB's 2x window, inside robust
+    mode's growing window."""
+    n = 40
+    path = np.column_stack([60 + 3.0 * np.arange(n), np.full(n, 100.0)])
+    hidden = (np.arange(n) >= 10) & (np.arange(n) < 24)
+    p = path.copy()
+    p[hidden] = np.nan
+    matlab, _ = _track_path(p, 20, TrackParams(searchHalfPx=8))
+    robust, flags = _track_path(p, 20, TrackParams(searchHalfPx=8, robust=True))
+    assert np.isnan(matlab[24:]).all()
+    assert np.isfinite(robust[24:]).all() and flags[24] == 2
+    assert np.max(np.linalg.norm(robust[24:] - path[24:], axis=1)) < 0.2
+
+
+def test_robust_off_by_default_and_smooth_motion_identical():
+    assert TrackParams().robust is False
+    n = 30
+    path = np.column_stack([70 + 0.37 * np.arange(n), 90 + 0.21 * np.arange(n)])
+    a, _ = _track_path(path, 20, TrackParams(searchHalfPx=8))
+    b, _ = _track_path(path, 20, TrackParams(searchHalfPx=8, robust=True))
+    assert np.array_equal(a, b)                                # no abnormal steps: identical results

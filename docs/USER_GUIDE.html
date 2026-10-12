@@ -134,6 +134,11 @@ The table gives tracking rate, gaps, NCC and template use, flag counts and epipo
 <tr><td>Scale step</td><td>0.02</td><td>size changes faster than 2 %/frame</td><td>0 turns size-following off (not recommended)</td></tr>
 <tr><td>Refresh current ≥</td><td>0.90</td><td colspan=2>Fixed in the MATLAB code; exposed here.</td></tr>
 <tr><td>Exclusion / collision</td><td>0.5 × diameter</td><td colspan=2>Fixed in the MATLAB code; exposed here.</td></tr>
+<tr><td>Robust prediction after sudden jumps</td><td>off (MATLAB)</td><td colspan=2>Turn on when points are lost after a
+jerk and never come back. A step flagged "tracked, jump" or "reacquired" is not used as the speed for the next prediction (a jerk
+that snaps back otherwise sends the search window away), and when every point of a camera is lost the search keeps growing, up to
+<i>Robust: lost search up to</i> (4 × search half-size). On the lab's delta video4 with a 0.8 × D search area it raised Camera 2 from
+66 % to 100 % tracked. Not part of the MATLAB algorithm, so leave it off for runs that must match MATLAB.</td></tr>
 <tr><td>Lost-point recovery</td><td>Points move together</td><td colspan=2>Use <i>Independent</i> for points on different links (e.g. a 2RR robot); the default assumes one translating rigid body (delta end effector).</td></tr></table>
 
 <h2 id="trouble">Troubleshooting</h2>
@@ -141,6 +146,8 @@ The table gives tracking rate, gaps, NCC and template use, flag counts and epipo
 <tr><td>"No dark circular marker near the click"</td><td>click too far from the centre, or wrong diameter</td><td>click within a quarter diameter; check the dashed ring size</td></tr>
 <tr><td>Many "search edge" flags</td><td>motion faster than the window allows</td><td>raise the search area if no neighbour comes into it</td></tr>
 <tr><td>Many "ambiguous" flags</td><td>a neighbour inside the window</td><td>look for a second peak in the correlation surface; lower the search area</td></tr>
+<tr><td>All points lost after a jerk, the red x's drift away and never come back</td><td>the jerk's speed was used to
+predict the next frame, and nothing was left to recover from</td><td>turn on <i>Robust prediction after sudden jumps</i> (Preview &amp; tune)</td></tr>
 <tr><td>Long NaN stretches</td><td>marker hidden, blurred or changed</td><td>check those frames in Preview; the surface shows why</td></tr>
 <tr><td>Epipolar distance high and constant</td><td>calibration does not match the cameras, or point order differs</td><td>recalibrate; check names and order</td></tr>
 <tr><td>Epipolar distance high on some frames</td><td>a wrong spot in one camera, or a sync problem in fast motion</td><td>review those frames</td></tr>
