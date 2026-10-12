@@ -93,11 +93,15 @@ def load_gray(path: str, key) -> np.ndarray | None:
     if isinstance(key, str):
         img = cv2.imread(key, cv2.IMREAD_GRAYSCALE)
         return img
-    cap = cv2.VideoCapture(path)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, int(key))
-    ok, fr = cap.read()
-    cap.release()
-    return cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY) if ok else None
+    from .video import FrameSource
+    src = _sources.get(path)
+    if src is None:
+        src = _sources[path] = FrameSource(path)
+    fr = src.get(int(key))
+    return cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY) if fr is not None else None
+
+
+_sources: dict = {}   # one exact frame reader per calibration video
 
 
 @dataclass

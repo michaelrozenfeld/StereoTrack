@@ -6,8 +6,9 @@ from PyInstaller.utils.hooks import collect_all
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [(os.path.join(root, "docs"), "docs")]
 binaries, hiddenimports = [], []
-d, b, h = collect_all("matio")          # decodes MATLAB objects in .mat files
-datas += d; binaries += b; hiddenimports += h
+for pkg in ("matio", "av"):              # MATLAB objects in .mat files; frame-exact video decoding
+    d, b, h = collect_all(pkg)
+    datas += d; binaries += b; hiddenimports += h
 excludes = ["tkinter", "PyQt5", "PyQt6", "PySide2", "IPython", "jupyter", "notebook", "pytest", "sphinx",
             "pyqtgraph.opengl", "pyqtgraph.examples", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
             "PySide6.Qt3DCore", "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts"]
