@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StereoTrack User Guide</title>
+<style>
+:root{--bg:#1b1d23;--bg2:#23262e;--fg:#e6e8ec;--dim:#9aa1ad;--acc:#4cc9f0;--bd:#3a3f4a;--warn:#f4a261}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 "Segoe UI",system-ui,sans-serif;margin:0}
+main{max-width:920px;margin:0 auto;padding:28px 18px 80px}
+h1{font-size:28px;margin:.2em 0}h2{font-size:21px;margin-top:2em;border-bottom:1px solid var(--bd);padding-bottom:4px}
+h3{font-size:16px;margin-top:1.4em;color:var(--acc)}a{color:var(--acc)}code{background:var(--bg2);padding:1px 5px;border-radius:4px}
+table{border-collapse:collapse;width:100%;margin:10px 0}td,th{border:1px solid var(--bd);padding:6px 9px;text-align:left;vertical-align:top}
+th{background:var(--bg2);color:var(--dim);font-weight:600}.note{border-left:3px solid var(--warn);background:var(--bg2);padding:8px 12px;margin:12px 0}
+.dim{color:var(--dim)}nav ol{columns:2}
+</style></head><body><main>
+<h1>StereoTrack user guide</h1>
+<p class="dim">Sub-pixel template-matching tracking for one or two synchronized cameras, from video to millimetres. A Python
+translation of the LE-RRO lab's MATLAB tracker (TM_Step1–3, mk04, known-motion, noise and comparison scripts), checked
+against the lab's stored MATLAB runs.</p>
+<nav><ol><li><a href="#quick">Quick start</a></li><li><a href="#videos">1 Videos</a></li><li><a href="#calib">2 Calibration</a></li>
+<li><a href="#points">3 Points</a></li><li><a href="#tune">4 Preview &amp; tune</a></li><li><a href="#track">5 Track</a></li>
+<li><a href="#results">6 Results</a></li><li><a href="#analyze">7 Analyze</a></li><li><a href="#files">Output files</a></li>
+<li><a href="#flags">Flag codes</a></li><li><a href="#params">Parameters</a></li><li><a href="#trouble">Troubleshooting</a></li>
+<li><a href="#how">How it works</a></li><li><a href="#matlab">Coming from MATLAB</a></li><li><a href="#cli">Command line</a></li></ol></nav>
+
+<h2 id="quick">Quick start</h2>
+<ol><li><b>File › New project</b>, give it a name and a location.</li>
+<li><b>Videos</b>: drop the Camera 1 and Camera 2 videos (or pick <i>One camera</i>). Enter the true capture rate.</li>
+<li><b>Calibration</b>: load the stereo calibration (MATLAB <code>.mat</code> with a <code>stereoParameters</code> variable, a StereoTrack <code>.json</code>, or make one with the wizard). Skip it for 2D only.</li>
+<li><b>Points</b>: enter the approximate marker diameter, then click each marker in Camera 1, then in Camera 2. Clicks snap to the marker centre.</li>
+<li><b>Preview &amp; tune</b>: scrub to the fastest motion and to frames where markers come close; or press <i>Preview to the end</i>. Adjust <i>Search area</i> if needed.</li>
+<li><b>Track</b>: press Start. Both cameras are tracked in parallel.</li>
+<li><b>Results</b>: read the advice panel first, check flagged frames in the review player, export.</li>
+<li><b>Analyze</b>: 3D reconstruction, rigid-body tilt and volume, known-motion check, noise, comparison.</li></ol>
+<p>Projects save themselves every 20 seconds. Every tracking run goes into a new <code>runs\Run_&lt;date-time&gt;</code> folder.</p>
+
+<h2 id="videos">1 Videos</h2>
+<p>The two cameras must be <b>hardware-synchronized</b>: frame <i>k</i> of Camera 1 was exposed at the same instant as frame <i>k</i> of Camera 2.
+The camera is guessed from <code>cam1</code>/<code>cam2</code> in the file name; use ⇄ to swap.</p>
+<p><b>Record rate</b> is the cameras' true capture rate (for example 100 Hz), not the mp4 playback rate. It only sets the time column
+(time = frame / rate); positions and distances do not depend on it.</p>
+<p><i>Advanced</i>: track only part of the video (start and end frame). Points are placed on the start frame.</p>
+
+<h2 id="calib">2 Calibration</h2>
+<p>Accepted: MATLAB <code>.mat</code> files containing a <code>stereoParameters</code> object (read directly, no MATLAB needed), StereoTrack
+<code>.json</code>, and OpenCV <code>.yml/.xml</code> with K1, D1, K2, D2, R, T. The calibration is embedded in the project, so the project
+still works if the file moves.</p>
+<p><b>Quick check</b>: once points are placed in both cameras, the page shows each point's epipolar distance on the start frame. Under about
+2 px means the calibration matches these videos. Tens of pixels means the cameras moved, refocused or were remounted since calibrating.</p>
+<h3>One camera: 2D scale calibration</h3>
+<p>With one camera the Calibration step changes to a <b>scale</b>. Choose <b>Calibrate now</b> to click two points a known distance apart
+(ruler ends, two marks on the part; tick <i>Snap clicks</i> to centre them on markers), enter the real distance and units, and
+<b>Confirm and save</b>: the calibration is stored in the project and saved as a <code>.json</code> file you can <b>Load</b> in future projects
+with the same camera setup. The page shows the scale (mm/px) and how much a 1 px click error changes it; pick points far apart.</p>
+<div class="note"><b>Redo the calibration whenever the camera is moved, bumped, zoomed or refocused, or the resolution changes.</b> The scale
+is only valid for motion in the plane where you measured the distance, roughly square to the camera's view.</div>
+<p>Runs with a scale write <code>Tracks_mm.csv</code> (positions and displacement from the start position in real units, image axes:
+x right, y down) next to the pixel results, and the scale is recorded in <code>RunSummary.txt</code>.</p>
+<h3>Calibration wizard (Tools menu)</h3>
+<p>Film a flat checkerboard or ChArUco board with both cameras at once in 15–50 positions covering the working volume with varied tilts.
+Give a folder of images per camera (pairs matched by sorted name) or one video per camera. Set the board (inner corners for a checkerboard,
+squares for ChArUco), square size and units. The default lens model is MATLAB's default (k1, k2 and tangential). Reprojection errors well under
+1 px indicate a good calibration.</p>
+<h3>3D output frame (Advanced)</h3>
+<p>Triangulated points are in Camera 1's frame; as in mk04, Y is flipped and an output rotation is applied (default −90° about X).
+Distances and angles do not depend on it.</p>
+
+<h2 id="points">3 Points</h2>
+<ul><li>Point names and their order define which point is which in both cameras. Names use letters, digits and underscores and must not
+contain <code>cam1</code>/<code>cam2</code> (mk04 reads the camera from file names).</li>
+<li><b>Approx. diameter</b>: the dashed ring under the cursor shows it; match it roughly to a marker. Each marker's exact size (0.8–1.2×) is measured when you click it.</li>
+<li>A click within a quarter diameter of a dark round marker snaps to its centre (best-fitting dark disc). Elsewhere you can track the spot as a
+<b>natural feature</b> (corner, bolt head) with a template size you choose.</li>
+<li>In the second camera with a calibration, a cyan dashed line shows where the point must lie (epipolar line). A point 2 px or more off the line
+but within 20 % of its diameter can be <b>moved onto the line</b>, so both cameras follow the same physical spot (3D markers such as the delta's horns
+have a slightly different visual centre in each view). Further off, the point is never moved: the calibration or the click is wrong.</li>
+<li>Click a point in the list to re-place it. <i>Advanced</i> holds the marker-score threshold, snap radius, light-on-dark markers and the default feature template size.</li></ul>
+
+<h2 id="tune">4 Preview &amp; tune</h2>
+<p>The real tracker runs from the start frame to the frame shown (checkpoints every 25 frames make scrubbing fast). What you see is what the full run will do.</p>
+<table><tr><th>Overlay</th><th>Meaning</th></tr>
+<tr><td>Yellow box</td><td>search window around the prediction (magenta +)</td></tr>
+<tr><td>Cyan box</td><td>template at the match</td></tr><tr><td>Lines</td><td>tracked paths so far</td></tr>
+<tr><td>Label</td><td>name, peak NCC, status (green = tracked, red = rejected with the reason)</td></tr>
+<tr><td>Colour strip</td><td>each point's status per frame previewed so far; click to jump. <i>problem ▸</i> / N jumps to the next flagged frame</td></tr>
+<tr><td>Correlation surface</td><td>one sharp bright peak = good; a second bright spot = a neighbour inside the window; flat top = wrong template size</td></tr></table>
+<p>A red warning appears when two points come closer than twice the search half-size. Keep the search area below half the closest distance between points.</p>
+
+<h2 id="track">5 Track</h2>
+<p>Options: full-length tracking overlay videos (template box and tracked point on every frame) and a flagged-frames video (both cameras side by side,
+flagged frames with 5 frames of context). <i>Advanced</i>: Raw or Gap-filled TXT export (Raw recommended), longest gap filled, epipolar and reprojection
+flag thresholds, flagged-video cap. Tracking typically takes well under a minute per camera for 2000 frames at 1080p.</p>
+
+<h2 id="results">6 Results</h2>
+<p>The <b>advice panel</b> reads the run in plain language (for example: "epipolar distance 67 px on every frame → the calibration, not the tracking").
+The table gives tracking rate, gaps, NCC and template use, flag counts and epipolar distance per point and camera. The review video can be <b>played</b> (Play/Pause or Space, speed 0.1×–4× or Max, Loop); at 1× it keeps real time and skips frames if drawing is slower than the video. Tabs: review video, 2D tracks, quality
+(peak NCC, template scale), stereo checks, 3D. <b>Export</b>: ProAnalyst TXT (raw or gap-filled), 3D reconstruction (mk04 layout), every frame as CSV,
+<code>TMResults.mat</code> for MATLAB.</p>
+
+<h2 id="analyze">7 Analyze</h2>
+<table><tr><th>Analysis</th><th>What it gives</th><th>MATLAB origin</th></tr>
+<tr><td>3D reconstruction</td><td>XYZ per point, CSV in mk04's columns, MAT, figures</td><td>reconstruct3D_stereoReconstruct_mk04</td></tr>
+<tr><td>Rigid body</td><td>centroid, normal, tilt vs reference, alpha-shape workspace volume, optional overlay videos. The alpha radius changes the volume about tenfold; compare only at the same alpha.</td><td>TM_Step3_VolumeDeviation / mk05</td></tr>
+<tr><td>Known-motion check</td><td>rest periods, measured vs commanded moves, noise at rest, camera sync offset, straightness. Enter rest frames by hand if the motion pauses mid-move.</td><td>Known_Motion_Verification</td></tr>
+<tr><td>Noise spectrum</td><td>detrended RMS noise, frame-to-frame (second-difference) noise, FFT peaks</td><td>analyzeTrackingNoise</td></tr>
+<tr><td>Compare</td><td>offset, Bland-Altman limits, precision of each system, displacement, 3D with a shared calibration</td><td>Compare_Manual_vs_TM</td></tr></table>
+
+<h2 id="files">Output files (<code>runs\Run_&lt;date-time&gt;\</code>)</h2>
+<table><tr><th>File</th><th>Contents</th></tr>
+<tr><td><code>ProAnalystTXT_raw\Cam1_&lt;point&gt;.txt</code> …</td><td>ProAnalyst 2D format (11 header lines, CRLF, Frame, Time, x, y; NaN = not found). mk04 reads them unchanged.</td></tr>
+<tr><td><code>RunSummary.txt</code></td><td>tracking rate, template use, gaps, flags, stereo errors, warnings. Read first.</td></tr>
+<tr><td><code>results.npz</code>, <code>run.json</code></td><td>everything (raw and filled tracks, predictions, NCC, margin, flags, template boxes, stereo errors, settings)</td></tr>
+<tr><td><code>QC_*.png</code></td><td>trajectories, peak NCC, template source, epipolar and reprojection error</td></tr>
+<tr><td><code>Cam1_trackingOverlay.mp4</code>, <code>FlaggedSegments.mp4</code></td><td>overlay videos (if chosen)</td></tr>
+<tr><td><code>analyses\…</code></td><td>one folder per analysis run</td></tr></table>
+<p>Pixels are MATLAB pixels (centre of the top-left pixel = (1, 1)), raw (not undistorted). Frame 0 is the first video frame.</p>
+
+<h2 id="flags">Flag codes</h2>
+<table><tr><th>Code</th><th>Meaning</th><th>Position</th></tr>
+<tr><td>0</td><td>tracked</td><td>kept</td></tr><tr><td>1</td><td>tracked, but moved much more than recently (review)</td><td>kept</td></tr>
+<tr><td>2</td><td>reacquired after a gap</td><td>kept</td></tr><tr><td>3</td><td>low NCC: no good match</td><td>NaN</td></tr>
+<tr><td>4</td><td>ambiguous: a second peak nearly as good (usually a neighbour)</td><td>NaN</td></tr>
+<tr><td>5</td><td>search edge: moved further than the window allows</td><td>NaN</td></tr>
+<tr><td>6</td><td>collision: two points on one spot, the less confident dropped</td><td>NaN</td></tr>
+<tr><td>7</td><td>outside frame</td><td>NaN</td></tr><tr><td>8</td><td>not analysed (outside the frame range)</td><td>NaN</td></tr></table>
+
+<h2 id="params">Parameters</h2>
+<table><tr><th>Parameter</th><th>Default</th><th>Raise it when</th><th>Lower it when</th></tr>
+<tr><td>Search area</td><td>0.4 × diameter</td><td>"search edge" flags in fast motion</td><td>a neighbour enters the window ("ambiguous")</td></tr>
+<tr><td>Strictness (min NCC)</td><td>0.70</td><td>wrong matches are accepted</td><td>"low NCC" gaps on frames that look fine</td></tr>
+<tr><td>Min peak margin</td><td>0.10</td><td>identity swaps</td><td>"ambiguous" flags with no neighbour nearby</td></tr>
+<tr><td>Max coast</td><td>8 frames</td><td>long, predictable occlusions</td><td>coasting points land on the wrong marker</td></tr>
+<tr><td>Template update</td><td>Anchored</td><td colspan=2>Fixed: same accuracy, more gaps when markers overlap. Every frame: drifts, comparison only.</td></tr>
+<tr><td>Sub-pixel fit</td><td>Gaussian</td><td colspan=2>Parabolic is nearly identical.</td></tr>
+<tr><td>Template padding</td><td>0.5</td><td>the marker edge is not inside the template</td><td>a neighbour enters the template</td></tr>
+<tr><td>Scale step</td><td>0.02</td><td>size changes faster than 2 %/frame</td><td>0 turns size-following off (not recommended)</td></tr>
+<tr><td>Refresh current ≥</td><td>0.90</td><td colspan=2>Fixed in the MATLAB code; exposed here.</td></tr>
+<tr><td>Exclusion / collision</td><td>0.5 × diameter</td><td colspan=2>Fixed in the MATLAB code; exposed here.</td></tr>
+<tr><td>Lost-point recovery</td><td>Points move together</td><td colspan=2>Use <i>Independent</i> for points on different links (e.g. a 2RR robot); the default assumes one translating rigid body (delta end effector).</td></tr></table>
+
+<h2 id="trouble">Troubleshooting</h2>
+<table><tr><th>Symptom</th><th>Likely cause</th><th>What to do</th></tr>
+<tr><td>"No dark circular marker near the click"</td><td>click too far from the centre, or wrong diameter</td><td>click within a quarter diameter; check the dashed ring size</td></tr>
+<tr><td>Many "search edge" flags</td><td>motion faster than the window allows</td><td>raise the search area if no neighbour comes into it</td></tr>
+<tr><td>Many "ambiguous" flags</td><td>a neighbour inside the window</td><td>look for a second peak in the correlation surface; lower the search area</td></tr>
+<tr><td>Long NaN stretches</td><td>marker hidden, blurred or changed</td><td>check those frames in Preview; the surface shows why</td></tr>
+<tr><td>Epipolar distance high and constant</td><td>calibration does not match the cameras, or point order differs</td><td>recalibrate; check names and order</td></tr>
+<tr><td>Epipolar distance high on some frames</td><td>a wrong spot in one camera, or a sync problem in fast motion</td><td>review those frames</td></tr>
+<tr><td>Video not found when opening a project</td><td>files moved</td><td>you are asked to locate them</td></tr>
+<tr><td>Overlay video not written</td><td>Windows 260-character path limit</td><td>move the project to a shorter folder</td></tr></table>
+
+<h2 id="how">How it works</h2>
+<ol><li><b>Template</b>: on the start frame, a square around each point (marker plus half a diameter of background each side).</li>
+<li><b>Prediction</b>: constant velocity from the last two positions; only places the search window, never written as a position.</li>
+<li><b>Search</b>: only a small window around the prediction; identity comes from the prediction, never from appearance.</li>
+<li><b>Normalized cross-correlation</b> scores each position from −1 to 1, insensitive to brightness and contrast; the peak is refined to sub-pixel by a Gaussian fit.</li>
+<li><b>Size changes</b>: the original template is also tried 2 % smaller and larger each frame and the best size followed.</li>
+<li><b>Anchored update</b>: the original template (cannot drift) wins whenever confident; a current template re-cut from recent frames takes over only when the original fails.</li>
+<li><b>Checks</b>: rejected (NaN) on low NCC, a near-equal second peak, a match on the window edge, or two points on one spot.</li>
+<li><b>Recovery</b>: a failed point is extrapolated for up to 8 frames with a window growing to twice the size, then follows the other points' mean motion.</li>
+<li><b>Stereo checks and export</b>: epipolar distance, reprojection error, optional gap filling in a separate copy, ProAnalyst TXT.</li></ol>
+<p>Nothing is smoothed over time: each position comes only from its own frame. A gap is better than a guess.</p>
+
+<h2 id="matlab">Coming from MATLAB</h2>
+<ul><li><b>File › Import MATLAB TMConfig / TMResults</b> turns <code>TMConfig_Cam1/2.mat</code> or a <code>TMResults.mat</code> into a project (points, sizes, settings, record rate, calibration). Videos and calibrations recorded with another computer's paths are found by name nearby.</li>
+<li>Results match the MATLAB tracker to about 0.01 px median on the lab's runs; stereo errors and 3D match mk04 to 1e-9. Remaining differences come from the video decoder's colour conversion (MATLAB and FFmpeg differ by a gain and offset of about one grey level), which can flip decisions sitting exactly on a threshold.</li>
+<li><b>Results › Export › TMResults.mat</b> writes MATLAB's field names; the TXT files are byte-compatible with mk04.</li></ul>
+
+<h2 id="cli">Command line</h2>
+<p><code>stereotrack-cli run project.stproj [--no-videos] [--filled]</code> · <code>stereotrack-cli import-matlab TMResults.mat -o new.stproj</code> ·
+<code>stereotrack-cli reconstruct &lt;run folder&gt;</code> · <code>stereotrack-cli summary &lt;run folder&gt;</code></p>
+</main></body></html>
