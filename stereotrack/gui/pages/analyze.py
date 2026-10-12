@@ -113,7 +113,7 @@ class AnalysisPanel(QWidget):
         self.run_btn.setEnabled(False)
         self.bar.setVisible(True)
         self.bar.setValue(0)
-        self.task = Task(fn)
+        self.task = Task(fn, name=self.short or self.title)
         self.task.progressed.connect(lambda f, m: (self.bar.setValue(int(1000 * f)), self.bar.setFormat(m[:80])))
         self.task.succeeded.connect(self._ok)
         self.task.failed.connect(self._fail)

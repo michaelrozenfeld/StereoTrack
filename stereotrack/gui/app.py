@@ -7,26 +7,18 @@ import sys
 import traceback
 
 
-def _log_dir() -> str:
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    d = os.path.join(base, "StereoTrack", "logs")
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
 def run_gui(project_path: str | None = None) -> int:
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QIcon
+    from PySide6.QtCore import Qt, QTimer, QUrl
+    from PySide6.QtGui import QDesktopServices
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from stereotrack import APP_NAME, ORG_NAME
+    from stereotrack import APP_NAME, ORG_NAME, __version__
 
-    from . import theme
+    from . import diagnostics, theme
     from .icon import app_icon
     from .main_window import MainWindow
 
-    logging.basicConfig(filename=os.path.join(_log_dir(), "stereotrack.log"), level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
+    previous_crash = diagnostics.setup(__version__)
     if sys.platform == "win32":
         try:
             import ctypes
@@ -43,14 +35,30 @@ def run_gui(project_path: str | None = None) -> int:
 
     def excepthook(t, v, tb):
         text = "".join(traceback.format_exception(t, v, tb))
-        logging.error(text)
+        logging.getLogger("stereotrack").error("unhandled exception\n%s", text)
         try:
             win.error("Unexpected error", v, text)
         except Exception:  # noqa: BLE001
             QMessageBox.critical(None, "Unexpected error", text)
 
     sys.excepthook = excepthook
+    app.aboutToQuit.connect(diagnostics.clean_exit)
     win.show()
+    if previous_crash:
+        def tell():
+            box = QMessageBox(win)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("StereoTrack closed unexpectedly")
+            box.setText("<b>StereoTrack closed unexpectedly last time.</b><br><br>Your project was autosaved (at most 20 s of "
+                        "changes may be missing). Runs that were in progress are marked incomplete.<br><br>"
+                        "If this keeps happening, please send the log file.")
+            box.setDetailedText(previous_crash)
+            open_btn = box.addButton("Open log folder", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Ok)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(diagnostics.log_dir()))
+        QTimer.singleShot(300, tell)
     if project_path and os.path.isfile(project_path):
         win.open_project(project_path)
     return app.exec()

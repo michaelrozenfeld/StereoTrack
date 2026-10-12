@@ -180,7 +180,7 @@ class CalibrationWizard(QDialog):
                 progress((k + 1) / n, f"pair {k + 1} of {n}")
             return d1, d2, labels, size, paths
         self.det_list.clear()
-        self.task = Task(fn)
+        self.task = Task(fn, name="calibration board detection")
         self.task.progressed.connect(lambda f, m: (self.det_bar.setValue(int(1000 * f)), self.det_bar.setFormat(m)))
         self.task.succeeded.connect(self._det_done)
         self.task.failed.connect(lambda m, tb: self.det_info.setText(f"⚠ {m}"))

@@ -1,6 +1,7 @@
 """Background work: a generic task thread, and the live tracking preview."""
 from __future__ import annotations
 
+import logging
 import threading
 import traceback
 
@@ -10,35 +11,82 @@ from PySide6.QtCore import QObject, QThread, Signal
 from stereotrack.core.tracker import CameraConfig, initial_state, make_templates, track_frame
 from stereotrack.core.video import FrameSource
 
+log = logging.getLogger("stereotrack")
+
+
+_live_tasks: set = set()
+"""Every running Task, kept alive until Qt reports the thread has finished.
+Destroying a QThread object while its thread still runs makes Qt abort the
+whole process (qFatal "QThread: Destroyed while thread is still running",
+exit code 0xC0000409); that happened when a page dropped its last reference
+in the 'succeeded' slot, which runs a moment before the thread really ends."""
+
 
 class Task(QThread):
-    """Runs fn(progress, cancel) in a thread. progress(fraction, message)."""
+    """Runs fn(progress, cancel) in a thread. progress(fraction, message).
+    Callers may drop their reference at any time (see _live_tasks)."""
 
     progressed = Signal(float, str)
     succeeded = Signal(object)
     failed = Signal(str, str)        # message, traceback
 
-    def __init__(self, fn, parent=None):
+    def __init__(self, fn, parent=None, name: str = ""):
         super().__init__(parent)
         self.fn = fn
+        self.name = name or getattr(fn, "__name__", "task")
         self.cancel_event = threading.Event()
+        self.finished.connect(self._release)
+
+    def start(self, *a):
+        _live_tasks.add(self)
+        log.info("task started: %s", self.name)
+        super().start(*a)
+
+    def _release(self):
+        # 'finished' is emitted from the thread just before it exits; wait()
+        # returns as soon as it really has, after which destroying is safe.
+        self.wait()
+        _live_tasks.discard(self)
 
     def run(self):
         try:
             res = self.fn(lambda f, m: self.progressed.emit(float(f), str(m)), self.cancel_event)
             if self.cancel_event.is_set():
+                log.info("task cancelled: %s", self.name)
                 self.failed.emit("Cancelled.", "")
             else:
+                log.info("task finished: %s", self.name)
                 self.succeeded.emit(res)
-        except Exception as e:  # noqa: BLE001 - shown to the user
+        except BaseException as e:  # noqa: BLE001 - reported to the user, never allowed to kill the thread silently
             from stereotrack.core.pipeline import Cancelled
             if isinstance(e, Cancelled):
+                log.info("task cancelled: %s", self.name)
                 self.failed.emit("Cancelled.", "")
             else:
-                self.failed.emit(str(e) or e.__class__.__name__, traceback.format_exc())
+                tb = traceback.format_exc()
+                log.error("task failed: %s\n%s", self.name, tb)
+                msg = "Out of memory." if isinstance(e, MemoryError) else (str(e) or e.__class__.__name__)
+                self.failed.emit(msg, tb)
 
     def cancel(self):
         self.cancel_event.set()
+
+
+def running_tasks() -> list:
+    return [t for t in _live_tasks if t.isRunning()]
+
+
+def stop_all_tasks(timeout_ms: int = 15000) -> bool:
+    """Cancel every running task and wait for them (used when quitting).
+    Returns False if one did not stop in time."""
+    ok = True
+    for t in list(_live_tasks):
+        t.cancel()
+    for t in list(_live_tasks):
+        if t.isRunning() and not t.wait(timeout_ms):
+            log.warning("task did not stop in time: %s", t.name)
+            ok = False
+    return ok
 
 
 CKPT = 25
@@ -82,10 +130,14 @@ class PreviewEngine(QObject):
             self._req = (self._gen, int(frame))
             self._cond.notify()
 
-    def stop(self):
+    def stop(self, timeout: float = 5.0):
+        """Stop the worker thread and wait for it, so it never emits signals
+        to a page that is being destroyed."""
         with self._cond:
             self._stop = True
             self._cond.notify()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout)
 
     # -- worker -------------------------------------------------------------------------
     def _loop(self):
@@ -110,14 +162,14 @@ class PreviewEngine(QObject):
                     continue
                 self._track_to(state, req[1])
             except Exception as e:  # noqa: BLE001
+                log.error("preview failed\n%s", traceback.format_exc())
                 self.error.emit(f"{e}")
-                traceback.print_exc()
 
     def _setup(self, video_path, cfg, n_frames, gen):
         if self._src is None or self._src.path != video_path:
             if self._src:
                 self._src.close()
-            self._src = FrameSource(video_path, cache_size=64)
+            self._src = FrameSource(video_path, cache_size=32)
         frame0 = self._src.get(cfg.start_frame)
         if frame0 is None:
             raise ValueError("Cannot read the start frame.")

@@ -191,7 +191,8 @@ class TrackPage(Page):
         self.log.clear()
         self.log.appendPlainText(f"Run folder: {run_dir}")
         scale = p.scale_calibration if p.single_camera else None
-        self.task = Task(lambda prog, cancel: run_tracking(jobs, s, run_dir, cal, of, prog, cancel, scale=scale))
+        self.task = Task(lambda prog, cancel: run_tracking(jobs, s, run_dir, cal, of, prog, cancel, scale=scale),
+                         name="tracking")
         self.task.progressed.connect(self._prog)
         self.task.succeeded.connect(self._done)
         self.task.failed.connect(self._failed)

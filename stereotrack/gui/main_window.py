@@ -200,6 +200,7 @@ class MainWindow(QMainWindow):
         hm = mb.addMenu("&Help")
         self._act(hm, "User guide", self.open_guide, QKeySequence.HelpContents)
         self._act(hm, "Keyboard shortcuts", self.show_shortcuts)
+        self._act(hm, "Open log folder", self.open_log_folder)
         self._act(hm, f"About {APP_NAME}", self.about)
 
     def _act(self, menu, text, slot, shortcut=None):
@@ -505,13 +506,28 @@ class MainWindow(QMainWindow):
         msg.exec()
 
     def closeEvent(self, ev):
+        from .workers import running_tasks, stop_all_tasks
+        busy = running_tasks()
+        if busy:
+            names = ", ".join(sorted({t.name for t in busy}))
+            if QMessageBox.question(self, "Work in progress", f"Still running: {names}.\n\nCancel it and quit?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                ev.ignore()
+                return
         if not self.maybe_save():
             ev.ignore()
             return
+        self.statusBar().showMessage("Stopping background work…")
+        QApplication.processEvents()
+        stop_all_tasks()
         for p in self.pages.values():
             if hasattr(p, "shutdown"):
                 p.shutdown()
         ev.accept()
+
+    def open_log_folder(self):
+        from .diagnostics import log_dir
+        QDesktopServices.openUrl(QUrl.fromLocalFile(log_dir()))
 
 
 def main_window_instance() -> MainWindow | None:
