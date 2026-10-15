@@ -43,8 +43,8 @@ def build_summary(R, software: str = "StereoTrack") -> list[str]:
                      f"min margin {q.get('marginMin'):.2f}, max coast {q.get('maxCoast')}, template update {q.get('updateMode')}, "
                      f"subpixel {q.get('subpixel')}, template padding {100 * q.get('templatePad', 0.5):.0f} %, "
                      f"scale step {100 * q.get('scaleStep', 0.02):.1f} %, recovery {q.get('recovery', 'rigid')}, "
-                     + (f"ROBUST prediction on (lost search up to {q.get('lostSearchMax', 4):g}x)" if q.get('robust')
-                        else "robust prediction off (MATLAB behaviour)"))
+                     + (f"ROBUST tracking on (group search up to {q.get('lostSearchMax', 6):g}x)" if q.get('robust')
+                        else "robust tracking off (MATLAB behaviour)"))
     fr = P.get("frameRange")
     if fr:
         L.append(f"Frames analysed : {fr[0]}-{fr[1]}")
@@ -132,7 +132,7 @@ def diagnose(R) -> list[Advice]:
                     4: "A neighbour is inside the search window. Lower the search area if the motion allows.",
                     5: ("The motion is faster than the window allows. Raise the search area (keep it below half the closest "
                         "distance between points)" + ("" if c.config.get("params", {}).get("robust") else
-                                                      ", or turn on 'Robust prediction after sudden jumps' in Preview & "
+                                                      ", or turn on 'Robust tracking' in Preview & "
                                                       "tune: a jerk that snaps back otherwise sends the search away") + "."),
                     6: "Two points land on the same spot. Lower the search area or the max coast frames.",
                     7: "The point leaves the image. Nothing to tune; those frames stay empty.",

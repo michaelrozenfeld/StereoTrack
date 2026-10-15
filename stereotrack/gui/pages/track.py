@@ -188,7 +188,7 @@ class TrackPage(Page):
         self.t_time.set(f"~{max(est / 60, 0.1):.1f} min", "with the chosen outputs")
         dim = theme.FG_DIM
         rows = [("Stereo 3D", stereo), ("Template update", f"{p.params.updateMode}, min NCC {p.params.nccMin:.2f}"),
-                ("Robust prediction", "on" if any(p.params_for(c).robust for c in p.camera_ids) else "off (MATLAB behaviour)"),
+                ("Robust tracking", "on" if any(p.params_for(c).robust for c in p.camera_ids) else "off (MATLAB behaviour)"),
                 ("Output", os.path.join(p.runs_dir, "Run_&lt;date-time&gt;"))]
         self.sum_lbl.setText("<table cellspacing=0 cellpadding=3>" + "".join(
             f"<tr><td style='color:{dim}; padding-right:18px'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>")

@@ -36,13 +36,15 @@ TIPS = {
     "update": "Anchored mode refreshes the current template only while it still matches at least this well (fixed at 0.9 "
               "in the MATLAB code).",
     "excl": "Exclusion radius and collision distance, as a fraction of the diameter (fixed at 0.5 in the MATLAB code).",
-    "robust": "Not in the MATLAB code (off = MATLAB behaviour). A step flagged 'tracked, jump' or 'reacquired' is not "
-              "used as the speed for the next prediction, so a jerk that snaps back stays inside the search window "
-              "instead of being extrapolated away; and when every point of this camera is lost, the search keeps "
-              "growing (up to the limit under Advanced) instead of stopping at twice the normal size. Matches are still "
-              "accepted only when confident and unambiguous.",
-    "lostmax": "Robust prediction: how large the search window may grow, in search half-sizes, while every point of the "
-               "camera is lost. Larger finds points after longer or faster losses, with more risk of matching a neighbour.",
+    "robust": "Not in the MATLAB code (off = MATLAB behaviour, exactly). Recommended for fast, jerky or partly hidden "
+              "motion:\n• a point the speed prediction misses is also looked for where it was last seen, where its last "
+              "step would take it, and where the other points say it is\n• when every point is lost, they are searched "
+              "for together as a pattern (identities kept), further each frame\n• the current template is kept on the "
+              "original's position, so it does not drift off the marker (several px on the lab's delta video)\n"
+              "• markers close to the image border stay trackable\nMatches are still accepted only when confident and "
+              "unambiguous.",
+    "lostmax": "Robust tracking: how far from where the points were last seen the group search may reach, in search "
+               "half-sizes. Larger finds points after longer or faster losses, with more risk of a wrong match.",
     "recovery": "Points move together: after max coast frames, a lost point's search follows the mean motion of the others "
                 "(right for one rigid, translating body such as a delta end effector — the MATLAB behaviour). Independent: "
                 "each point keeps its own extrapolation (use for points on different links, e.g. a 2RR robot).",
@@ -122,7 +124,7 @@ class TunePage(Page):
         f.addRow("", self.search_lbl)
         self.ncc = dspin(0.7, -1, 0.99, 0.05, 2, "", TIPS["ncc"])
         f.addRow("Strictness (min NCC)", self.ncc)
-        self.robust = QCheckBox("Robust prediction after sudden jumps")
+        self.robust = QCheckBox("Robust tracking (fast, jerky or partly hidden motion)")
         self.robust.setToolTip(TIPS["robust"])
         f.addRow("", self.robust)
         s.lay.addLayout(f)
@@ -161,8 +163,8 @@ class TunePage(Page):
         af.addRow("Refresh current ≥", self.upd)
         af.addRow("Exclusion / collision", self.excl)
         af.addRow("Lost-point recovery", self.recovery)
-        self.lostmax = dspin(4.0, 2.0, 20.0, 0.5, 1, " × search", TIPS["lostmax"])
-        af.addRow("Robust: lost search up to", self.lostmax)
+        self.lostmax = dspin(6.0, 2.0, 20.0, 0.5, 1, " × search", TIPS["lostmax"])
+        af.addRow("Robust: group search up to", self.lostmax)
         af.addRow(self.unlink)
         af.addRow(self.override)
         af.addRow("", self.ov1)

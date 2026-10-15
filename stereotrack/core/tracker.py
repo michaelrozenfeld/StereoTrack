@@ -55,7 +55,7 @@ class TrackParams:
     exclusionFactor: float = 0.5    # exclusion radius and collision distance, fraction of the diameter
     recovery: str = "rigid"         # 'rigid': lost points follow the others' mean motion (delta EE);
                                     # 'independent': they keep their own extrapolation
-    # Robust prediction (not in the MATLAB code; off = MATLAB behaviour):
+    # Robust tracking (not in the MATLAB code; off = MATLAB behaviour):
     robust: bool = False            # see track_frame: several predictions per point, group search when
                                     # every point is lost, templates cropped at the image border, and a
                                     # 'jump' or 'reacquired' step does not set the velocity
@@ -217,6 +217,7 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
     orig_scale = math.nan
     orig_peak = math.nan
     orig_xy = None
+    orig_m = None
     for s in sources:
         if s == 1:
             m = None
@@ -232,6 +233,7 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
             orig_scale = m.scale
             orig_peak = m.peak
             orig_xy = m.xy
+            orig_m = m
         else:
             tpl, a = st.cur[i], st.curAnchor[i]
             if P.robust:
@@ -242,6 +244,28 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
         m.code = failure_code(m, P)
         if best is None or (best.code != 0 and (m.code == 0 or math.isnan(best.peak) or m.peak > best.peak)):
             best = m
+    if P.robust and best.src == 2 and best.code == 0 and orig_m is not None:
+        # The original is judged near the current template's match only: its best peak in the whole
+        # window may be a neighbouring marker.
+        f = orig_m.scale
+        tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], f)
+        rr = REANCHOR_FRAC * cfg.size_px[i] * f
+        tpl, a = crop_to_frame(tpl, a, best.xy, rr, frame.shape, 0.5 * cfg.size_px[i] * f + 1)
+        loc = match_template(frame, tpl, a, best.xy, rr, None, r0, P.subpixel, with_margin=False)
+        loc.scale = f
+    else:
+        loc = None
+    if loc is not None and np.isfinite(loc.peak) and not loc.edge and loc.peak >= REANCHOR_PEAK:
+        # Robust re-anchoring: the current template found the marker (confidently), and the original,
+        # though below nccMin because the marker looks different now, peaks at nearly the same place.
+        # The original's position does not drift; the current template's does (it is re-cut at its
+        # own match every frame, and the offsets add up: several px on real footage). Report the
+        # original's position, so the current template is also refreshed there.
+        best.xy = loc.xy.copy()
+        best.box = loc.box.copy()
+        best.scale = loc.scale
+        best.src = 1
+        orig_peak, orig_xy = loc.peak, loc.xy
     best.orig_peak = orig_peak
     best.orig_xy = orig_xy
     return best, cur_peak, orig_scale
@@ -284,9 +308,8 @@ def _confident(m: Match, st: TrackerState, i: int, P: TrackParams) -> bool:
 
 ALT_PEAK_DROP = 0.08   # robust: alternative predictions need an NCC within this of the point's typical NCC
 ALT_MARGIN = 2.0       # robust: ... and a margin of this many marginMin
-FREEZE_CURRENT = False  # experimental, off: costs the real delta video (cam2) 3-5 % tracked
-FREEZE_PEAK = 0.5      # robust: a current-template position refreshes the template only if the original
-FREEZE_AGREE_PX = 1.0  # template also peaks (NCC >= FREEZE_PEAK) within FREEZE_AGREE_PX of it
+REANCHOR_PEAK = 0.55   # robust: the original's position is used when its NCC is at least this
+REANCHOR_FRAC = 0.35   # ... and it lies within this fraction of the diameter of the current template's match
 
 
 def _rigid_prediction(o: FrameOutput, st: TrackerState, i: int):
@@ -498,13 +521,11 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
         # Anchored: the current template is refreshed while it still matches
         # well itself, cut at the accepted (drift-free when possible) position.
         refresh = P.updateMode == "Every frame" or (P.updateMode == "Anchored" and cur_peak[i] >= P.updateNccMin)
-        if FREEZE_CURRENT and refresh and P.robust and P.updateMode == "Anchored" and o.src[i] == 2 and not (
-                o.origPeak[i] >= FREEZE_PEAK and np.hypot(*(o.origXY[i] - o.xy[i])) <= FREEZE_AGREE_PX):
-            # Robust: the position came from the current template and the original does not agree on
-            # where the marker is (it is partly covered, tilted, or something else is in view). Keep
-            # the last current template instead of re-cutting it at a position that may be off: the
-            # small offsets would add up frame after frame, and the template would end up following
-            # the occluder or sliding along the tilted marker.
+        if refresh and P.robust and P.updateMode == "Anchored" and o.src[i] == 2:
+            # Robust: the position came from the current template alone; the original does not agree
+            # on where the marker is (partly covered, or something else in view). Keep the last current
+            # template instead of re-cutting it at a position that may be off: it would end up
+            # following the occluder.
             refresh = False
         if refresh:
             tpl, a = cut_template(frame, o.xy[i], cfg.templates[i].shape[0])

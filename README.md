@@ -42,6 +42,27 @@ gain of 1.0056 and an offset of 0.8 grey levels (0.5 grey-level residual). NCC i
 hundredths of a pixel, but a decision sitting exactly on a threshold (a peak of 0.702 vs 0.699 against `nccMin` 0.7, or
 two template scales within 0.00005 NCC of each other) can go either way.
 
+## Stress testing (robust tracking)
+
+```
+python tools/stress.py             # ~40 synthetic scenarios, MATLAB and robust settings side by side
+python tools/stress.py -k occlu -v # one family, with the failing frames
+python tools/realcheck.py PROJECT.stproj   # real video: offset from an independent disc-fit centre
+```
+
+`tools/stress.py` renders synthetic videos that push one difficulty at a time: speed, reversals, jerks, rotation, vibration,
+noise, contrast, flicker, defocus, motion blur, compression, shadows, highlights, zoom, tilt, occlusion, textured background,
+camera shake, markers passing or crossing, look-alike distractors, leaving the frame, the image border, blackout. It reports
+the tracked %, wrong positions (more than half a diameter off: identity swaps) and the error. `tests/test_stress.py` pins the
+robust-mode results and the MATLAB-mode ones.
+
+`tools/realcheck.py` needs no ground truth: it compares the tracked positions with the disc-fit centre on every 5th frame. It
+showed that MATLAB's Anchored rule lets the current template drift up to a quarter of a marker diameter on the lab's delta
+video4 (Camera 2); robust mode halves that.
+
+Known limits in both modes: two identical markers that overlap exactly in the image can swap identities (flagged as
+collisions), and a half-covered marker or a look-alike within ~1.3 diameters can bias the position by a few pixels.
+
 ## Layout
 
 ```
