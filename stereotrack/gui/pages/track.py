@@ -179,6 +179,7 @@ class TrackPage(Page):
             problems.append("Place every point in every camera (step 3).")
         if any(not c.video or not os.path.isfile(c.video) for c in cams):
             problems.append("A video is missing (step 1).")
+        problems += p.border_problems()
         stereo = "yes, with epipolar and reprojection checks" if p.stereo else (
             "no (one camera)" if p.single_camera else "no calibration: 2D only")
         self.t_cams.set(str(len(cams)), "stereo 3D" if p.stereo else "2D")

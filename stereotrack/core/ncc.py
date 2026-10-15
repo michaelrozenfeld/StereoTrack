@@ -27,6 +27,8 @@ class Match:
     scale: float = math.nan
     src: int = 0
     code: int = 7
+    orig_peak: float = math.nan          # tracker: the original template's NCC for this point
+    orig_xy: np.ndarray | None = None    # tracker: where the original template matched best
 
 
 def subpixel_offset(a: float, b: float, c: float, method: str) -> float:
@@ -60,6 +62,32 @@ def cut_template(frame: np.ndarray, p, S: int):
     return G, np.asarray(p, dtype=float) - q
 
 
+def crop_to_frame(tpl: np.ndarray, anchor, pred, R: float, frame_shape, keep: float):
+    """Template cropped so it fits inside the frame for every position within
+    R of pred, keeping at least keep px around the anchor. Near the border
+    the full (padded) template does not fit although the marker is visible;
+    the visible part is matched instead. Returns (tpl, anchor) unchanged when
+    nothing needs cropping."""
+    Sh, Sw = tpl.shape[:2]
+    H, W = frame_shape[:2]
+    a = np.asarray(anchor, dtype=float)
+    pred = np.asarray(pred, dtype=float)
+    lo = np.floor(pred - R - a) - 1                       # template top-left of the farthest candidates
+    hi = np.ceil(pred + R - a) + 1
+    cut_lo = np.maximum(0, 1 - lo)                        # columns / rows that would lie before pixel 1
+    cut_hi = np.maximum(0, hi + np.array([Sw, Sh]) - 1 - np.array([W, H]))
+    if not (cut_lo.any() or cut_hi.any()):
+        return tpl, anchor
+    core_lo = np.floor(a - keep)                          # keep the marker itself (0-based template index)
+    core_hi = np.ceil(a + keep)
+    cut_lo = np.minimum(cut_lo, np.maximum(core_lo, 0)).astype(int)
+    cut_hi = np.minimum(cut_hi, np.maximum(np.array([Sw, Sh]) - 1 - core_hi, 0)).astype(int)
+    t = tpl[cut_lo[1]:Sh - cut_hi[1], cut_lo[0]:Sw - cut_hi[0]]
+    if min(t.shape[:2]) < 5 or float(np.std(t)) == 0.0:
+        return tpl, anchor
+    return t, a - cut_lo
+
+
 def scale_template(tpl: np.ndarray, anchor: np.ndarray, s: float):
     """Template resized by s. imresize keeps the outer pixel edges aligned, so a
     point at pixel coordinate x (1-based) moves to s*(x - 0.5) + 0.5."""
@@ -85,16 +113,16 @@ def match_template(frame: np.ndarray, tpl: np.ndarray, anchor, pred, R: float,
     is the peak minus the best other local maximum more than r0 away (minus 0
     if there is none).
     """
-    S = tpl.shape[0]
+    Sh, Sw = tpl.shape[:2]          # square except for templates cropped at the image border
     anchor = np.asarray(anchor, dtype=float)
     pred = np.asarray(pred, dtype=float)
     H, W = frame.shape[:2]
     lo = np.maximum(np.floor(pred - R - anchor) - 1, 1).astype(int)
-    hi = np.minimum(np.ceil(pred + R - anchor) + 1, np.array([W, H]) - S + 1).astype(int)
+    hi = np.minimum(np.ceil(pred + R - anchor) + 1, np.array([W - Sw + 1, H - Sh + 1])).astype(int)
     m = Match(p0=lo + anchor)
     if np.any(hi - lo < 2):
         return m                     # no interior left inside the frame
-    patch = gray_patch(frame, lo[1], hi[1] + S - 1, lo[0], hi[0] + S - 1)
+    patch = gray_patch(frame, lo[1], hi[1] + Sh - 1, lo[0], hi[0] + Sw - 1)
     V = cv2.matchTemplate(patch, tpl.astype(np.float32, copy=False), cv2.TM_CCOEFF_NORMED).astype(np.float64)
     m.V = V
     nr, nc = V.shape
@@ -116,7 +144,7 @@ def match_template(frame: np.ndarray, tpl: np.ndarray, anchor, pred, R: float,
     else:
         m.xy = np.array([xs[c] + subpixel_offset(V[r, c - 1], V[r, c], V[r, c + 1], method),
                          ys[r] + subpixel_offset(V[r - 1, c], V[r, c], V[r + 1, c], method)])
-    m.box = np.array([m.xy[0] - anchor[0] - 0.5, m.xy[1] - anchor[1] - 0.5, S, S], dtype=float)
+    m.box = np.array([m.xy[0] - anchor[0] - 0.5, m.xy[1] - anchor[1] - 0.5, Sw, Sh], dtype=float)
     if with_margin:
         # Border pixels of V are excluded: a slope running off the window
         # edge would count as a maximum there.

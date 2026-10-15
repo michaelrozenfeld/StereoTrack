@@ -17,7 +17,7 @@ from stereotrack.core.video import FrameSource
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, PageHeader, VideoView, banner, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, PageHeader, VideoView, banner, button, dspin, ispin, label, set_banner
 
 
 def _dot(color: str) -> QPixmap:
@@ -454,6 +454,12 @@ class PointsPage(Page):
             self.banner.setText(f"<b style='color:{cur.color}'>{cur.name}</b> placed in Camera {self.cam} "
                                 f"({placed}/{total} done). Click again to move it, or pick another point in the list.")
         self.banner.setTextFormat(Qt.RichText)
+        border = [m for m in p.border_problems() if f"Camera {self.cam} " in m]
+        if border:
+            set_banner(self.banner, "⚠ " + "<br>⚠ ".join(border), "warn")
+        else:
+            set_banner(self.banner, None, "info")
+        self.banner.setStyleSheet(self.banner.styleSheet().replace("padding: 9px 12px;", "padding: 10px 14px; font-size: 10.5pt;"))
         if cur is not None and cur.cam(self.cam).placed:
             pc = cur.cam(self.cam)
             s = f"{cur.name}: {pc.type}, "
@@ -472,6 +478,8 @@ class PointsPage(Page):
         if not p.points:
             return "todo", "No points yet"
         if p.points_complete():
+            if p.border_problems():
+                return "warn", "A point is too close to the image border"
             return "done", f"{len(p.points)} point(s) placed"
         return "todo", "Place every point in every camera"
 

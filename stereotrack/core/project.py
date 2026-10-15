@@ -199,6 +199,30 @@ class Project:
     def points_complete(self) -> bool:
         return bool(self.points) and all(p.cam(c).placed for p in self.points for c in self.camera_ids)
 
+    def border_problems(self) -> list[str]:
+        """Placed points whose template would leave the image (tracking could
+        not start): one message per point and camera."""
+        from .tracker import round_half_away
+        out = []
+        for c in self.active_cameras:
+            if not (c.width and c.height):
+                continue
+            pad = self.params_for(c.camera).templatePad
+            for p in self.points:
+                pc = p.cam(c.camera)
+                if not pc.placed:
+                    continue
+                if pc.type == "marker":
+                    S = 2 * int(round_half_away((pc.size_px or 0) * (1 + 2 * pad) / 2)) + 1
+                else:
+                    S = int(pc.feature_template_px or 0)
+                h = (S - 1) // 2
+                qx, qy = int(round_half_away(pc.xy[0])) - h, int(round_half_away(pc.xy[1])) - h
+                if qx < 1 or qy < 1 or qx + S - 1 > c.width or qy + S - 1 > c.height:
+                    out.append(f"{p.name} in Camera {c.camera} is too close to the image border for its "
+                               f"{S} px template: move it inwards or reduce the marker size / template padding.")
+        return out
+
     def camera_config(self, cam: int) -> CameraConfig:
         pcs = [p.cam(cam) for p in self.points]
         if not all(pc.placed for pc in pcs):

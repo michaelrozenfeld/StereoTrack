@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .ncc import Match, cut_template, match_template, scale_template
+from .ncc import Match, crop_to_frame, cut_template, match_template, scale_template
 
 FLAG_NAMES = ["tracked", "tracked, jump", "reacquired", "low NCC", "ambiguous",
               "search edge", "collision", "outside frame", "not analysed"]
@@ -56,9 +56,11 @@ class TrackParams:
     recovery: str = "rigid"         # 'rigid': lost points follow the others' mean motion (delta EE);
                                     # 'independent': they keep their own extrapolation
     # Robust prediction (not in the MATLAB code; off = MATLAB behaviour):
-    robust: bool = False            # a 'jump' or 'reacquired' step does not set the velocity, and the
-                                    # search keeps growing when every point of the camera is lost
-    lostSearchMax: float = 4.0      # robust: the lost-point window grows up to this many search half-sizes
+    robust: bool = False            # see track_frame: several predictions per point, group search when
+                                    # every point is lost, templates cropped at the image border, and a
+                                    # 'jump' or 'reacquired' step does not set the velocity
+    lostSearchMax: float = 6.0      # robust: the group search for lost points reaches at most this many
+                                    # search half-sizes from where they were last seen
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -126,11 +128,14 @@ class TrackerState:
     scale: np.ndarray            # best-matching scale of the original template
     G: np.ndarray                # cumulative mean motion of the tracked points
     lastG: np.ndarray            # G when each point was last tracked
+    lastStep: np.ndarray | None = None   # (M, 2) last frame-to-frame displacement (robust predictions)
+    peakRef: np.ndarray | None = None    # (M,) typical NCC of each point's accepted matches (robust)
 
     def copy(self) -> "TrackerState":
         s = copy.copy(self)
-        for k in ("last", "lastT", "prev", "prevT", "steps", "curAnchor", "scale", "G", "lastG"):
-            setattr(s, k, getattr(self, k).copy())
+        for k in ("last", "lastT", "prev", "prevT", "steps", "curAnchor", "scale", "G", "lastG", "lastStep", "peakRef"):
+            if getattr(self, k) is not None:
+                setattr(s, k, getattr(self, k).copy())
         s.cur = list(self.cur)   # arrays are replaced, never modified in place
         return s
 
@@ -151,6 +156,8 @@ def initial_state(cfg: CameraConfig) -> TrackerState:
         scale=np.ones(M),
         G=np.zeros(2),
         lastG=np.zeros((M, 2)),
+        lastStep=np.full((M, 2), np.nan),
+        peakRef=np.full(M, np.nan),
     )
 
 
@@ -167,6 +174,8 @@ class FrameOutput:
     scale: np.ndarray
     box: np.ndarray
     surf: list   # per point: dict(V, p0, src) or None
+    origPeak: np.ndarray | None = None   # original template's NCC of the accepted match
+    origXY: np.ndarray | None = None     # where the original template matched best
 
 
 def failure_code(m: Match, P: TrackParams) -> int:
@@ -206,25 +215,166 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
     best = None
     cur_peak = math.nan
     orig_scale = math.nan
+    orig_peak = math.nan
+    orig_xy = None
     for s in sources:
         if s == 1:
             m = None
             for f in scales:
                 f = min(max(f, 0.5), 2.0)
                 tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], f)
+                if P.robust:
+                    tpl, a = crop_to_frame(tpl, a, pred, R, frame.shape, 0.5 * cfg.size_px[i] * f + 1)
                 mf = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel)
                 mf.scale = f
                 if m is None or math.isnan(m.peak) or mf.peak > m.peak:
                     m = mf
             orig_scale = m.scale
+            orig_peak = m.peak
+            orig_xy = m.xy
         else:
-            m = match_template(frame, st.cur[i], st.curAnchor[i], pred, R, avoid, r0, P.subpixel)
+            tpl, a = st.cur[i], st.curAnchor[i]
+            if P.robust:
+                tpl, a = crop_to_frame(tpl, a, pred, R, frame.shape, 0.5 * cfg.size_px[i] * st.scale[i] + 1)
+            m = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel)
             cur_peak = m.peak
         m.src = s
         m.code = failure_code(m, P)
         if best is None or (best.code != 0 and (m.code == 0 or math.isnan(best.peak) or m.peak > best.peak)):
             best = m
+    best.orig_peak = orig_peak
+    best.orig_xy = orig_xy
     return best, cur_peak, orig_scale
+
+
+def _accept(o: FrameOutput, i: int, best: Match, keep_surfaces: bool, pss: int, st: TrackerState):
+    """Record point i's match in the frame output (flags 0, 1, 2 or the failure code)."""
+    o.peak[i] = best.peak
+    o.margin[i] = best.margin
+    if keep_surfaces:
+        o.surf[i] = {"V": best.V, "p0": best.p0, "src": best.src}
+    o.flag[i] = best.code
+    if best.code == 0:
+        o.xy[i] = best.xy
+        o.box[i] = best.box
+        o.src[i] = best.src
+        if o.origPeak is not None:
+            o.origPeak[i] = best.orig_peak
+            if best.orig_xy is not None:
+                o.origXY[i] = best.orig_xy
+        o.resid[i] = float(np.hypot(*(best.xy - o.pred[i])))
+        if pss == 2:
+            o.flag[i] = 2
+        else:
+            med = np.nan if np.all(np.isnan(st.steps[i])) else np.nanmedian(st.steps[i])
+            lim = 3 * (0.0 if np.isnan(med) else max(med, 0.0)) + 2
+            if o.resid[i] > lim:
+                o.flag[i] = 1   # kept, but far more than the recent motion: review
+
+
+def _confident(m: Match, st: TrackerState, i: int, P: TrackParams) -> bool:
+    """Robust: a match found away from the normal prediction must look like the
+    point usually does (NCC near its typical value) and be clearly unique;
+    otherwise an edge or a neighbour passing the normal thresholds is taken."""
+    if m.code != 0:
+        return False
+    ref = st.peakRef[i] if st.peakRef is not None and np.isfinite(st.peakRef[i]) else P.nccMin
+    return m.peak >= max(P.nccMin, ref - ALT_PEAK_DROP) and m.margin >= ALT_MARGIN * P.marginMin
+
+
+ALT_PEAK_DROP = 0.08   # robust: alternative predictions need an NCC within this of the point's typical NCC
+ALT_MARGIN = 2.0       # robust: ... and a margin of this many marginMin
+FREEZE_CURRENT = False  # experimental, off: costs the real delta video (cam2) 3-5 % tracked
+FREEZE_PEAK = 0.5      # robust: a current-template position refreshes the template only if the original
+FREEZE_AGREE_PX = 1.0  # template also peaks (NCC >= FREEZE_PEAK) within FREEZE_AGREE_PX of it
+
+
+def _rigid_prediction(o: FrameOutput, st: TrackerState, i: int):
+    """Where point i is if it moved like the points already matched this frame."""
+    moved = np.all(np.isfinite(o.xy), axis=1)
+    moved[i] = False
+    if not moved.any():
+        return None
+    return st.last[i] + np.mean(o.xy[moved] - st.last[moved], axis=0)
+
+
+def _other_predictions(frame, cfg: CameraConfig, st: TrackerState, o: FrameOutput, i: int, R: float,
+                       best: Match, cur_peak, scale, pss: int, gap):
+    """Robust: the constant-velocity prediction failed. Try point i where it
+    was last seen (it stopped or reversed) and where its last step would take
+    it (the velocity changed); keep the most confident match."""
+    hyps = [st.last[i]]
+    if np.all(np.isfinite(st.lastStep[i])):
+        hyps.append(st.last[i] + st.lastStep[i] * min(gap[i], cfg.params.maxCoast))
+    rig = _rigid_prediction(o, st, i)
+    if rig is not None:
+        hyps.append(rig)
+    avoid = o.xy[np.all(np.isfinite(o.xy), axis=1)]
+    avoid = avoid if len(avoid) else None
+    out = (best, cur_peak, scale)
+    for h in hyps:
+        if np.hypot(*(h - o.pred[i])) < 0.5:
+            continue
+        m, cp, sc = match_point(frame, cfg, st, i, h, R, avoid)
+        if _confident(m, st, i, cfg.params) and (out[0].code != 0 or m.peak > out[0].peak):
+            out = (m, cp, sc)
+    return out
+
+
+def group_search(frame, cfg: CameraConfig, st: TrackerState, idx, t: int):
+    """Robust recovery when no point of the camera was found: the shift that
+    makes the lost points' original templates match best on average, searched
+    up to the distance they can have moved since they were last seen (one
+    search half-size more per frame lost, plus recent speed x frames lost, at
+    most lostSearchMax search half-sizes). Matching the
+    pattern rather than each point alone keeps identities: a single marker
+    would also match its neighbours. Returns the shift, or None when the best
+    one is not confident (mean NCC below nccMin) or not unique (margin)."""
+    P = cfg.params
+    idx = [i for i in idx if np.all(np.isfinite(st.last[i]))]
+    if not idx:
+        return None
+    gap = float(np.max(t - st.lastT[idx]))
+    steps = st.steps[idx]
+    vmax = float(np.nanmax(steps)) if np.isfinite(steps).any() else P.searchHalfPx
+    reach = P.searchHalfPx * (1 + gap) + 1.5 * vmax * gap      # grows even if it was at rest before
+    reach = min(reach, max(P.lostSearchMax, 2.0) * P.searchHalfPx)
+    K = int(math.ceil(reach)) + 2
+    acc = np.zeros((2 * K + 1, 2 * K + 1))
+    cnt = np.zeros_like(acc)
+    r0 = P.exclusionFactor * float(np.min(cfg.size_px[idx]))
+    for i in idx:
+        tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], st.scale[i])
+        tpl, a = crop_to_frame(tpl, a, st.last[i], reach, frame.shape, 0.5 * cfg.size_px[i] * st.scale[i] + 1)
+        m = match_template(frame, tpl, a, st.last[i], reach, None, r0, P.subpixel, with_margin=False)
+        if m.V is None:
+            continue
+        off = np.round(m.p0 - st.last[i]).astype(int) + K       # shift of V[0, 0] in the grid
+        r0_, c0_ = off[1], off[0]
+        nr, nc = m.V.shape
+        ra, rb = max(r0_, 0), min(r0_ + nr, 2 * K + 1)
+        ca, cb = max(c0_, 0), min(c0_ + nc, 2 * K + 1)
+        if ra >= rb or ca >= cb:
+            continue
+        acc[ra:rb, ca:cb] += m.V[ra - r0_:rb - r0_, ca - c0_:cb - c0_]
+        cnt[ra:rb, ca:cb] += 1
+    n = cnt.max()
+    if n == 0:
+        return None
+    full = cnt >= max(1, n)
+    mean = np.where(full, acc / np.maximum(cnt, 1), -np.inf)
+    rr, cc = np.unravel_index(np.argmax(mean), mean.shape)
+    peak = mean[rr, cc]
+    if not np.isfinite(peak) or peak < P.nccMin:
+        return None
+    from .imgproc import regional_max
+    ys, xs = np.mgrid[0:mean.shape[0], 0:mean.shape[1]]
+    finite = np.where(np.isfinite(mean), mean, -1.0)
+    others = regional_max(finite) & np.isfinite(mean) & (np.hypot(xs - cc, ys - rr) >= r0)
+    best_other = max(float(finite[others].max()), 0.0) if others.any() else 0.0
+    if peak - best_other < P.marginMin:
+        return None
+    return np.array([cc - K, rr - K], dtype=float)
 
 
 def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
@@ -239,10 +389,17 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
     are predicted to have moved with the mean motion of the points just
     matched (recovery = 'rigid', the MATLAB behaviour for a translating end
     effector). Positions are committed only after the collision check.
-    With params.robust (an option; off reproduces MATLAB), a 'jump' or
-    'reacquired' step keeps the previous velocity instead of becoming the new
-    one, and when nothing in the camera is tracked the lost points' window
-    keeps growing past 2x up to lostSearchMax.
+    With params.robust (an option; off reproduces MATLAB exactly):
+      - a point the velocity prediction misses is also searched where it was
+        last seen, where its last step would take it, and where the points
+        already matched say it is (rigid motion); the most confident wins
+      - when no point of the camera is found, the points are searched for
+        together as a pattern (group_search), over the distance they can have
+        moved since they were last seen
+      - templates are cropped at the image border, so markers close to it stay
+        trackable
+      - a 'jump' or 'reacquired' step keeps the previous velocity instead of
+        becoming the new one
     The state is updated in place and also returned.
     """
     P = cfg.params
@@ -256,7 +413,8 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
     o = FrameOutput(
         xy=np.full((M, 2), np.nan), pred=pred, R=R, peak=np.full(M, np.nan), margin=np.full(M, np.nan),
         resid=np.full(M, np.nan), src=np.zeros(M, np.uint8), flag=np.zeros(M, np.uint8),
-        scale=np.full(M, np.nan), box=np.full((M, 4), np.nan), surf=[None] * M)
+        scale=np.full(M, np.nan), box=np.full((M, 4), np.nan), surf=[None] * M, origPeak=np.full(M, np.nan),
+        origXY=np.full((M, 2), np.nan))
     cur_peak = np.full(M, np.nan)
     G = st.G.copy()
     for pss in (1, 2):
@@ -270,32 +428,42 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
                 if P.recovery == "rigid":
                     lost = idx[gap[idx] > P.maxCoast]
                     o.pred[lost] = st.last[lost] + G - st.lastG[lost]
-            if P.robust and (not moved.any() or P.recovery != "rigid"):
-                # Nothing tracked to steer the lost points by (or independent points): beyond max coast the
-                # window keeps growing instead of stopping at 2x, up to lostSearchMax.
-                lost = idx[gap[idx] > P.maxCoast]
-                grow = 2 + (gap[lost] - 1 - P.maxCoast) / P.maxCoast
-                R[lost] = P.searchHalfPx * np.minimum(grow, max(P.lostSearchMax, 2.0))
         for i in idx:
             avoid = o.xy[np.all(np.isfinite(o.xy), axis=1)] if pss == 2 else None
             best, cur_peak[i], o.scale[i] = match_point(frame, cfg, st, i, o.pred[i], R[i], avoid)
-            o.peak[i] = best.peak
-            o.margin[i] = best.margin
-            if keep_surfaces:
-                o.surf[i] = {"V": best.V, "p0": best.p0, "src": best.src}
-            o.flag[i] = best.code
-            if best.code == 0:
-                o.xy[i] = best.xy
-                o.box[i] = best.box
-                o.src[i] = best.src
-                o.resid[i] = float(np.hypot(*(best.xy - o.pred[i])))
-                if pss == 2:
-                    o.flag[i] = 2
-                else:
-                    med = np.nan if np.all(np.isnan(st.steps[i])) else np.nanmedian(st.steps[i])
-                    lim = 3 * (0.0 if np.isnan(med) else max(med, 0.0)) + 2
-                    if o.resid[i] > lim:
-                        o.flag[i] = 1   # kept, but far more than the recent motion: review
+            if P.robust and best.code != 0:
+                best, cur_peak[i], o.scale[i] = _other_predictions(frame, cfg, st, o, i, R[i], best, cur_peak[i],
+                                                                   o.scale[i], pss, gap)
+            _accept(o, i, best, keep_surfaces, pss, st)
+        if P.robust and pss == 1:
+            # Points the velocity prediction missed: try again where the points matched so far say
+            # they are (rigid motion), now that those are known.
+            for i in idx[o.flag[idx] != 0]:
+                hyp = _rigid_prediction(o, st, i)
+                if hyp is None:
+                    continue
+                avoid = o.xy[np.all(np.isfinite(o.xy), axis=1)]
+                m, cp, sc = match_point(frame, cfg, st, i, hyp, R[i], avoid)
+                if _confident(m, st, i, P):
+                    cur_peak[i], o.scale[i] = cp, sc
+                    _accept(o, i, m, keep_surfaces, pss, st)
+    if P.robust:
+        lost = np.flatnonzero(~np.all(np.isfinite(o.xy), axis=1))
+        if lost.size and not np.all(np.isfinite(o.xy), axis=1).any():
+            # Nothing in the camera was found: search for the points together, as a rigid pattern, over
+            # the distance they can have moved since they were last seen.
+            shift = group_search(frame, cfg, st, lost, t)
+            if shift is not None:
+                for i in lost:
+                    avoid = o.xy[np.all(np.isfinite(o.xy), axis=1)]
+                    o.pred[i] = st.last[i] + shift
+                    m, cp, sc = match_point(frame, cfg, st, i, o.pred[i], P.searchHalfPx, avoid)
+                    if _confident(m, st, i, P):
+                        cur_peak[i], o.scale[i] = cp, sc
+                        _accept(o, i, m, keep_surfaces, 2, st)
+                moved = np.all(np.isfinite(o.xy), axis=1)
+                if moved.any():
+                    G = st.G + np.mean(o.xy[moved] - st.last[moved], axis=0)
     # Two points closer than the collision distance: one has jumped onto the other.
     for a in range(M - 1):
         for b in range(a + 1, M):
@@ -309,6 +477,10 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
     st.G = G
     for i in np.flatnonzero(np.all(np.isfinite(o.xy), axis=1)):
         st.steps[i] = np.concatenate(([np.hypot(*(o.xy[i] - st.last[i])) / gap[i]], st.steps[i, :-1]))
+        if st.lastStep is not None:
+            st.lastStep[i] = (o.xy[i] - st.last[i]) / gap[i]
+        if st.peakRef is not None and o.flag[i] == 0:
+            st.peakRef[i] = o.peak[i] if np.isnan(st.peakRef[i]) else 0.9 * st.peakRef[i] + 0.1 * o.peak[i]
         if P.robust and o.flag[i] in (1, 2):
             # An abnormal step (sudden jump, or found again after a gap) is not trusted as the velocity:
             # the next prediction continues with the velocity from before it. A jerk that rebounds then
@@ -325,7 +497,16 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
             st.scale[i] = o.scale[i]
         # Anchored: the current template is refreshed while it still matches
         # well itself, cut at the accepted (drift-free when possible) position.
-        if P.updateMode == "Every frame" or (P.updateMode == "Anchored" and cur_peak[i] >= P.updateNccMin):
+        refresh = P.updateMode == "Every frame" or (P.updateMode == "Anchored" and cur_peak[i] >= P.updateNccMin)
+        if FREEZE_CURRENT and refresh and P.robust and P.updateMode == "Anchored" and o.src[i] == 2 and not (
+                o.origPeak[i] >= FREEZE_PEAK and np.hypot(*(o.origXY[i] - o.xy[i])) <= FREEZE_AGREE_PX):
+            # Robust: the position came from the current template and the original does not agree on
+            # where the marker is (it is partly covered, tilted, or something else is in view). Keep
+            # the last current template instead of re-cutting it at a position that may be off: the
+            # small offsets would add up frame after frame, and the template would end up following
+            # the occluder or sliding along the tilted marker.
+            refresh = False
+        if refresh:
             tpl, a = cut_template(frame, o.xy[i], cfg.templates[i].shape[0])
             if tpl is not None:
                 st.cur[i] = tpl
