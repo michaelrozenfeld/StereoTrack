@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGraphicsEllipseItem, QGraphicsRectItem,
                                QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QSpinBox, QToolButton,
@@ -15,27 +15,30 @@ from . import theme
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=True, background=theme.BG, foreground=theme.FG_DIM)
 
 
-def label(text="", dim=False, h1=False, h2=False, wrap=True, rich=False) -> QLabel:
+def label(text="", dim=False, h1=False, h2=False, wrap=True, rich=False, eyebrow=False, caption=False) -> QLabel:
     lab = QLabel(text)
     lab.setWordWrap(wrap)
     if rich:
         lab.setTextFormat(Qt.RichText)
         lab.setOpenExternalLinks(True)
-    if dim:
-        lab.setProperty("dim", True)
-    if h1:
-        lab.setProperty("h1", True)
-    if h2:
-        lab.setProperty("h2", True)
+    for name, on in (("dim", dim), ("h1", h1), ("h2", h2), ("eyebrow", eyebrow), ("caption", caption)):
+        if on:
+            lab.setProperty(name, True)
     return lab
 
 
-def button(text, primary=False, danger=False, tooltip="", slot=None) -> QPushButton:
+def button(text, primary=False, danger=False, tooltip="", slot=None, icon=None, ghost=False, big=False) -> QPushButton:
+    """Push button, optionally with a line icon (see icons.py)."""
     b = QPushButton(text)
-    if primary:
-        b.setProperty("primary", True)
-    if danger:
-        b.setProperty("danger", True)
+    for name, on in (("primary", primary), ("danger", danger), ("ghost", ghost), ("big", big)):
+        if on:
+            b.setProperty(name, True)
+    if icon:
+        from .icons import ICON_SIZE
+        from .icons import icon as mk
+        col = "#ffffff" if primary else (theme.BAD if danger else theme.FG)
+        b.setIcon(mk(icon, col, disabled="#6f7f99" if primary else theme.FG_FAINT))
+        b.setIconSize(ICON_SIZE)
     if tooltip:
         b.setToolTip(tooltip)
     if slot:
@@ -44,10 +47,26 @@ def button(text, primary=False, danger=False, tooltip="", slot=None) -> QPushBut
     return b
 
 
+def icon_button(name, tooltip="", slot=None, checkable=False, size=30, round_=False, color=None) -> QToolButton:
+    from .icons import icon as mk
+    b = QToolButton()
+    b.setIcon(mk(name, color or ("#ffffff" if round_ else theme.FG_DIM), active=theme.ACCENT if checkable else None))
+    b.setIconSize(QSize(15, 15) if round_ else QSize(16, 16))
+    b.setFixedSize(size, size)
+    b.setToolTip(tooltip)
+    b.setCheckable(checkable)
+    b.setCursor(Qt.PointingHandCursor)
+    if round_:
+        b.setProperty("round", True)
+    if slot:
+        b.clicked.connect(slot)
+    return b
+
+
 def hline() -> QFrame:
     f = QFrame()
-    f.setFrameShape(QFrame.HLine)
-    f.setStyleSheet(f"color: {theme.BORDER};")
+    f.setFixedHeight(1)
+    f.setStyleSheet(f"background: {theme.BORDER}; border: none;")
     return f
 
 
@@ -80,18 +99,44 @@ def ispin(value, lo, hi, step=1, suffix="", tooltip="") -> QSpinBox:
 
 
 class Card(QFrame):
-    def __init__(self, title: str = "", parent=None):
+    """Rounded surface with an optional title row (icon, title, subtitle and
+    widgets on the right via add_action). Content goes into .lay."""
+
+    def __init__(self, title: str = "", parent=None, subtitle: str = "", icon: str | None = None):
         super().__init__(parent)
         self.setProperty("card", True)
         self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(14, 12, 14, 12)
-        self.lay.setSpacing(8)
+        self.lay.setContentsMargins(18, 16, 18, 16)
+        self.lay.setSpacing(10)
+        self.head = None
+        self.title_label = None
         if title:
-            self.lay.addWidget(label(title, h2=True))
+            self.head = QHBoxLayout()
+            self.head.setSpacing(10)
+            if icon:
+                from .icons import pixmap
+                ic = QLabel()
+                ic.setPixmap(pixmap(icon, theme.ACCENT, 18))
+                ic.setContentsMargins(0, 2, 0, 0)
+                self.head.addWidget(ic, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            self.title_label = label(title, h2=True)
+            col.addWidget(self.title_label)
+            if subtitle:
+                col.addWidget(label(subtitle, dim=True))
+            self.head.addLayout(col, 1)
+            self.lay.addLayout(self.head)
+
+    def add_action(self, w):
+        """Widget on the right of the title row."""
+        if self.head is not None:
+            self.head.addWidget(w, 0, Qt.AlignTop)
+        return w
 
 
 class Collapsible(QWidget):
-    """'▸ Advanced' section: hidden until clicked, remembers nothing."""
+    """'Advanced' section: hidden until clicked, remembers nothing."""
 
     toggled = Signal(bool)
 
@@ -101,26 +146,118 @@ class Collapsible(QWidget):
         self.btn = QToolButton()
         self.btn.setCheckable(True)
         self.btn.setChecked(expanded)
-        self.btn.setStyleSheet(f"QToolButton {{ color: {theme.ACCENT}; font-weight: 600; }}")
+        self.btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.setStyleSheet(f"QToolButton {{ color: {theme.FG_DIM}; font-weight: 600; padding: 4px 8px 4px 0; }}"
+                               f"QToolButton:hover {{ color: {theme.FG}; background: transparent; }}"
+                               f"QToolButton:checked {{ color: {theme.FG}; background: transparent; border-color: transparent; }}")
         self.btn.clicked.connect(self._toggle)
-        self.body = QWidget()
+        self.body = QFrame()
+        self.body.setObjectName("collapsibleBody")
+        self.body.setStyleSheet(f"QFrame#collapsibleBody {{ border: none; border-left: 2px solid {theme.BORDER2}; }}")
         self.body_lay = QVBoxLayout(self.body)
-        self.body_lay.setContentsMargins(12, 2, 0, 2)
+        self.body_lay.setContentsMargins(14, 4, 0, 4)
+        self.body_lay.setSpacing(8)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
+        lay.setSpacing(4)
         lay.addWidget(self.btn, 0, Qt.AlignLeft)
         lay.addWidget(self.body)
         self._toggle(expanded)
 
     def _toggle(self, on):
-        self.btn.setText(("▾ " if on else "▸ ") + self._title)
+        from .icons import icon
+        self.btn.setText(self._title)
+        self.btn.setIcon(icon("chev_down" if on else "chev_right", theme.FG if on else theme.FG_DIM))
+        self.btn.setIconSize(QSize(14, 14))
         self.body.setVisible(bool(on))
         self.toggled.emit(bool(on))
 
     def add(self, w):
         self.body_lay.addWidget(w)
         return w
+
+
+def banner(text: str, kind: str = "info", rich: bool = True) -> QLabel:
+    """Tinted message strip (info / warn / ok / bad) with an accent bar."""
+    lab = label(text, rich=rich)
+    set_banner(lab, None, kind)
+    return lab
+
+
+def set_banner(lab: QLabel, text: str | None = None, kind: str = "info"):
+    col, soft = theme.SOFT.get(kind, theme.SOFT["info"])
+    if text is not None:
+        lab.setText(text)
+    lab.setStyleSheet(f"QLabel {{ background: {soft}; border: none; border-left: 3px solid {col}; "
+                      f"border-radius: 8px; padding: 9px 12px; color: {theme.FG}; }}")
+
+
+class PageHeader(QWidget):
+    """'STEP 4 OF 7' eyebrow, page title and an optional explanation. Extra
+    widgets go on the right with add()."""
+
+    def __init__(self, step: int | None, title: str, subtitle: str = "", total: int = 7, parent=None):
+        super().__init__(parent)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        if step:
+            col.addWidget(label(f"STEP {step} OF {total}", eyebrow=True, wrap=False))
+        self.title = label(title, h1=True, wrap=False)
+        col.addWidget(self.title)
+        self.subtitle = None
+        if subtitle:
+            self.subtitle = label(subtitle, dim=True)
+            col.addSpacing(3)
+            col.addWidget(self.subtitle)
+        h.addLayout(col, 1)
+        self.right = QHBoxLayout()
+        self.right.setSpacing(8)
+        h.addLayout(self.right)
+
+    def add(self, w):
+        self.right.addWidget(w, 0, Qt.AlignBottom)
+        return w
+
+
+class StatTile(QFrame):
+    """A number with a caption, for summaries."""
+
+    def __init__(self, caption: str, value: str = "–", sub: str = "", parent=None):
+        super().__init__(parent)
+        self.setProperty("tile", True)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(14, 10, 14, 11)
+        v.setSpacing(3)
+        self.cap = label(caption.upper(), caption=True, wrap=False)
+        self.val = QLabel(value)
+        self.val.setStyleSheet("font-size: 15pt; font-weight: 600;")
+        self.sub = label(sub, dim=True)
+        v.addWidget(self.cap)
+        v.addWidget(self.val)
+        v.addWidget(self.sub)
+        self.sub.setVisible(bool(sub))
+
+    def set(self, value: str, sub: str | None = None, color: str | None = None):
+        self.val.setText(value)
+        self.val.setStyleSheet(f"font-size: 15pt; font-weight: 600; color: {color or theme.FG};")
+        if sub is not None:
+            self.sub.setText(sub)
+            self.sub.setVisible(bool(sub))
+
+
+def app_settings():
+    """The app's QSettings. STEREOTRACK_SETTINGS_DIR (used by the tests)
+    points it at an INI file instead of the user's registry."""
+    import os
+    from PySide6.QtCore import QSettings
+    d = os.environ.get("STEREOTRACK_SETTINGS_DIR")
+    if d:
+        return QSettings(os.path.join(d, "StereoTrack.ini"), QSettings.IniFormat)
+    return QSettings("LE-RRO", "StereoTrack")
 
 
 def gpu_video_enabled() -> bool:
@@ -134,7 +271,7 @@ def gpu_video_enabled() -> bool:
         return False
     if QGuiApplication.platformName() in ("offscreen", "minimal", "vnc"):
         return False
-    v = QSettings("LE-RRO", "StereoTrack").value("gpu_video", True)
+    v = app_settings().value("gpu_video", True)
     return v not in (False, "false", "0", 0)
 
 
@@ -443,7 +580,8 @@ class FlagStrip(QWidget):
 
 
 class Timeline(QWidget):
-    """Frame slider + spin box + step buttons + flag strip. Emits frame_changed."""
+    """Transport bar: play/pause, frame stepping, slider, frame number and
+    time, previous/next flagged frame, and the flag strip. Emits frame_changed."""
 
     frame_changed = Signal(int)
     next_problem = Signal(int)   # direction +1 / -1
@@ -457,65 +595,86 @@ class Timeline(QWidget):
         self.fps = 30.0
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(3)
+        lay.setSpacing(6)
+        self.strip = FlagStrip()
+        self.strip.seek.connect(self.set_frame)
         row = QHBoxLayout()
+        row.setSpacing(4)
         self.play_btn = None
+        self.b_prev10 = icon_button("prev10", "Back 10 frames (Shift+←)", lambda: self.step(-10))
+        self.b_prev = icon_button("prev", "Previous frame (←)", lambda: self.step(-1))
+        self.b_next = icon_button("next", "Next frame (→)", lambda: self.step(1))
+        self.b_next10 = icon_button("next10", "Forward 10 frames (Shift+→)", lambda: self.step(10))
+        row.addWidget(self.b_prev10)
+        row.addWidget(self.b_prev)
         if show_play:
-            self.play_btn = QPushButton("▶  Play")
-            self.play_btn.setToolTip("Play / pause (Space)")
-            self.play_btn.setMinimumWidth(92)
-            self.play_btn.clicked.connect(self.toggle_play)
+            self.play_btn = icon_button("play", "Play / pause (Space)", self.toggle_play, size=34, round_=True)
+            row.addWidget(self.play_btn)
+        row.addWidget(self.b_next)
+        row.addWidget(self.b_next10)
+        row.addSpacing(6)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, 0)
+        self.slider.valueChanged.connect(self._slider)
+        self.slider.sliderPressed.connect(self.pause)
+        self.slider.setCursor(Qt.PointingHandCursor)
+        row.addWidget(self.slider, 1)
+        row.addSpacing(6)
+        self.spin = QSpinBox()
+        self.spin.setRange(0, 0)
+        self.spin.setKeyboardTracking(False)
+        self.spin.valueChanged.connect(self._spin)
+        self.spin.setToolTip("Frame number (frame 0 is the first frame)")
+        self.spin.setFixedWidth(84)
+        self.total = label("/ 0", dim=True, wrap=False)
+        self.time = label("", dim=True, wrap=False)
+        self.time.setToolTip("Time in the video (frame ÷ playback rate)")
+        self.time.setMinimumWidth(64)
+        row.addWidget(self.spin)
+        row.addWidget(self.total)
+        row.addSpacing(4)
+        row.addWidget(self.time)
+        if show_play:
             self.speed = QComboBox()
             for t, _ in self.SPEEDS:
                 self.speed.addItem(t)
             self.speed.setCurrentIndex(3)
             self.speed.setToolTip("Playback speed. 1× = the video file's playback rate; Max = as fast as frames can be shown.")
             self.speed.currentIndexChanged.connect(self._restart_clock)
-            self.loop = QCheckBox("Loop")
+            self.loop = icon_button("loop", "Loop playback", checkable=True)
             self.timer = QTimer(self)
             self.timer.setTimerType(Qt.PreciseTimer)
             self.timer.timeout.connect(self._tick)
             self._clock = QElapsedTimer()
             self._start_frame = 0
-            row.addWidget(self.play_btn)
+            row.addSpacing(4)
             row.addWidget(self.speed)
             row.addWidget(self.loop)
-        self.b_prev10 = self._tb("⏮", "Back 10 frames (Shift+←)", lambda: self.step(-10))
-        self.b_prev = self._tb("◀", "Previous frame (←)", lambda: self.step(-1))
-        self.b_next = self._tb("▶", "Next frame (→)", lambda: self.step(1))
-        self.b_next10 = self._tb("⏭", "Forward 10 frames (Shift+→)", lambda: self.step(10))
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(0, 0)
-        self.slider.valueChanged.connect(self._slider)
-        self.slider.sliderPressed.connect(self.pause)
-        self.spin = QSpinBox()
-        self.spin.setRange(0, 0)
-        self.spin.setKeyboardTracking(False)
-        self.spin.valueChanged.connect(self._spin)
-        self.total = label("/ 0", dim=True, wrap=False)
-        for w in (self.b_prev10, self.b_prev, self.b_next, self.b_next10):
-            row.addWidget(w)
-        row.addWidget(self.slider, 1)
-        row.addWidget(label("frame", dim=True, wrap=False))
-        row.addWidget(self.spin)
-        row.addWidget(self.total)
         if show_problem_buttons:
-            self.b_pp = button("◂ problem", tooltip="Previous flagged frame (Shift+N)", slot=lambda: self.next_problem.emit(-1))
-            self.b_np = button("problem ▸", tooltip="Next flagged frame (N)", slot=lambda: self.next_problem.emit(1))
+            sep = QFrame()
+            sep.setFixedSize(1, 20)
+            sep.setStyleSheet(f"background: {theme.BORDER2};")
+            row.addSpacing(4)
+            row.addWidget(sep)
+            row.addSpacing(4)
+            self.b_pp = icon_button("flag_prev", "Previous flagged frame (Shift+N)", lambda: self.next_problem.emit(-1),
+                                    color=theme.WARN)
+            self.b_np = icon_button("flag_next", "Next flagged frame (N)", lambda: self.next_problem.emit(1),
+                                    color=theme.WARN)
             row.addWidget(self.b_pp)
             row.addWidget(self.b_np)
-        lay.addLayout(row)
-        self.strip = FlagStrip()
-        self.strip.seek.connect(self.set_frame)
         lay.addWidget(self.strip)
+        lay.addLayout(row)
         self._block = False
 
-    def _tb(self, text, tip, slot):
-        b = QToolButton()
-        b.setText(text)
-        b.setToolTip(tip)
-        b.clicked.connect(slot)
-        return b
+    def _set_play_icon(self, playing: bool):
+        from .icons import icon
+        self.play_btn.setIcon(icon("pause" if playing else "play", "#ffffff"))
+
+    def _update_time(self, k: int):
+        t = k / self.fps if self.fps else 0.0
+        m, s = divmod(t, 60.0)
+        self.time.setText(f"{int(m):d}:{s:05.2f}")
 
     def set_range(self, n_frames: int, start: int = 0):
         self.n = max(int(n_frames), 1)
@@ -537,6 +696,7 @@ class Timeline(QWidget):
         self.spin.setValue(k)
         self._block = False
         self.strip.set_cursor(k)
+        self._update_time(k)
         if self.playing and not getattr(self, "_ticking", False):
             self._restart_clock()        # the user moved the frame while playing: continue from here
         if emit:
@@ -552,6 +712,7 @@ class Timeline(QWidget):
 
     def set_fps(self, fps: float):
         self.fps = fps if fps and fps > 0 else 30.0
+        self._update_time(self.frame)
 
     def toggle_play(self):
         if self.play_btn is None:
@@ -563,13 +724,13 @@ class Timeline(QWidget):
                 self.set_frame(self.spin.minimum())
             self._restart_clock()
             self.timer.start(1)
-            self.play_btn.setText("❚❚  Pause")
+            self._set_play_icon(True)
             self.playing_changed.emit(True)
 
     def pause(self):
         if self.playing:
             self.timer.stop()
-            self.play_btn.setText("▶  Play")
+            self._set_play_icon(False)
             self.playing_changed.emit(False)
 
     def _restart_clock(self):
@@ -627,9 +788,10 @@ class Pill(QLabel):
         self.set(text, level)
 
     def set(self, text, level="info"):
-        col = {"ok": theme.OK, "info": theme.INFO, "warning": theme.WARN, "problem": theme.BAD}.get(level, theme.INFO)
+        col, soft = theme.SOFT.get(level, theme.SOFT["info"])
         self.setText(text)
-        self.setStyleSheet(f"QLabel {{ color: {col}; border: 1px solid {col}; border-radius: 9px; padding: 1px 8px; }}")
+        self.setStyleSheet(f"QLabel {{ color: {col}; background: {soft}; border: none; border-radius: 8px; "
+                           f"padding: 5px 10px; }}")
 
 
 class ElidedLabel(QLabel):

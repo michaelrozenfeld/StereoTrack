@@ -32,7 +32,7 @@ class CalibrationWizard(QDialog):
         self._page_detect()
         self._page_result()
         nav = QHBoxLayout()
-        self.back = button("← Back", slot=self._back)
+        self.back = button("Back", icon="back", slot=self._back)
         self.next = button("Detect boards →", primary=True, slot=self._next)
         nav.addWidget(self.back)
         nav.addStretch(1)

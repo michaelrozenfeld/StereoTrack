@@ -3,77 +3,157 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from stereotrack import APP_NAME
 from stereotrack.core.project import PROJECT_EXT, Project
 
+from .. import theme
 from ..icon import render
-from ..widgets import Card, button, label
+from ..icons import pixmap
+from ..widgets import Card, ElidedLabel, label
+
+
+class ActionTile(QPushButton):
+    """Large clickable tile: icon, title and one line of explanation."""
+
+    def __init__(self, icon_name, title, text, slot, primary=False):
+        super().__init__()
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(118)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setAccessibleName(title)
+        bg, hov, edge = ((theme.ACCENT_SOFT, "#1b3152", "#24426b") if primary else (theme.BG2, theme.BG3, theme.BORDER))
+        self.setStyleSheet(f"QPushButton {{ background: {bg}; border: 1px solid {edge}; border-radius: 14px; text-align: left; }}"
+                           f"QPushButton:hover {{ background: {hov}; border-color: {theme.ACCENT if primary else theme.BORDER2}; }}"
+                           f"QPushButton:pressed {{ background: {theme.BG4}; }}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 16, 18, 14)
+        v.setSpacing(4)
+        ic = QLabel()
+        ic.setPixmap(pixmap(icon_name, theme.ACCENT, 22))
+        t = label(title, wrap=False)
+        t.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        d = label(text, dim=True)
+        for w in (ic, t, d):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+            v.addWidget(w)
+        v.addStretch(1)
+        self.clicked.connect(slot)
 
 
 class StartPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(60, 40, 60, 40)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        scroll.setWidget(body)
+        top = QVBoxLayout(self)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(scroll)
+        wrap = QHBoxLayout(body)
+        wrap.setContentsMargins(40, 36, 40, 36)
+        col = QWidget()
+        col.setMaximumWidth(1100)
+        wrap.addStretch(1)
+        wrap.addWidget(col, 20)
+        wrap.addStretch(1)
+        outer = QVBoxLayout(col)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(18)
         head = QHBoxLayout()
+        head.setSpacing(18)
         ic = label("")
-        ic.setPixmap(render(84))
-        head.addWidget(ic)
+        ic.setPixmap(render(72))
+        head.addWidget(ic, 0, Qt.AlignTop)
         tl = QVBoxLayout()
-        tl.addWidget(label(APP_NAME, h1=True))
+        tl.setSpacing(4)
+        tl.addWidget(label("WELCOME", eyebrow=True))
+        title = label(APP_NAME, wrap=False)
+        title.setStyleSheet("font-size: 24pt; font-weight: 700;")
+        tl.addWidget(title)
         tl.addWidget(label("Load one or two synchronized videos, click the points you care about, and get sub-pixel 2D "
                            "tracks and millimetre 3D trajectories, with every frame accounted for.", dim=True))
         head.addLayout(tl, 1)
         outer.addLayout(head)
-        outer.addSpacing(20)
+        outer.addSpacing(6)
         grid = QGridLayout()
-        grid.setSpacing(16)
-        c1 = Card("Start")
-        c1.lay.addWidget(label("A project keeps videos, calibration, points, settings and runs together.", dim=True))
-        c1.lay.addWidget(button("＋  New project…", primary=True, slot=ctx.new_project))
-        c1.lay.addWidget(button("Open project…", slot=ctx.open_project_dialog))
-        c1.lay.addStretch(1)
-        c2 = Card("Bring existing work")
-        c2.lay.addWidget(label("Continue from the lab's MATLAB tools: a TMResults.mat, or TMConfig_Cam1/Cam2.mat "
-                               "(and the stereo calibration). Points, settings and record rate are carried over.", dim=True))
-        c2.lay.addWidget(button("Import MATLAB TMConfig / TMResults…", slot=ctx.import_matlab))
-        c2.lay.addWidget(button("Open a run folder…", slot=ctx.open_run_folder))
-        c2.lay.addStretch(1)
-        grid.addWidget(c1, 0, 0)
-        grid.addWidget(c2, 0, 1)
-        c3 = Card("Recent projects")
+        grid.setSpacing(12)
+        tiles = [
+            ("plus", "New project", "Start from your videos. A project keeps videos, calibration, points, settings and "
+             "runs together.", ctx.new_project, True),
+            ("open", "Open project", "Continue a StereoTrack project (.stproj).", ctx.open_project_dialog, False),
+            ("import", "Import from MATLAB", "TMResults.mat, or TMConfig_Cam1/Cam2.mat and the stereo calibration. "
+             "Points, settings and record rate are carried over.", ctx.import_matlab, False),
+            ("folder", "Open a run folder", "Look at the results of an earlier run.", ctx.open_run_folder, False),
+        ]
+        for i, (icn, t, d, slot, prim) in enumerate(tiles):
+            grid.addWidget(ActionTile(icn, t, d, slot, prim), 0, i)
+        outer.addLayout(grid)
+        c3 = Card("Recent projects", icon="log")
         self.recent = QListWidget()
         self.recent.itemActivated.connect(self._open_recent)
-        self.recent.setMinimumHeight(180)
+        self.recent.itemClicked.connect(self._open_recent)
+        self.recent.setMinimumHeight(200)
+        self.recent.setCursor(Qt.PointingHandCursor)
+        self.recent.setStyleSheet("QListWidget { background: transparent; border: none; padding: 0; }"
+                                  "QListWidget::item { padding: 0 6px; }")
         c3.lay.addWidget(self.recent)
-        grid.addWidget(c3, 1, 0, 1, 2)
-        outer.addLayout(grid)
-        how = Card("How it works")
-        how.lay.addWidget(label(
-            "<b>1 Videos</b> → <b>2 Calibration</b> → <b>3 Points</b> (click each marker; it snaps to the centre) → "
-            "<b>4 Preview &amp; tune</b> (scrub to the hardest frames; what you see is what you get) → <b>5 Track</b> → "
-            "<b>6 Results</b> (every frame's status, plain-language warnings, exports in ProAnalyst TXT, CSV and MATLAB "
-            "formats) → <b>7 Analyze</b> (3D, rigid body tilt and workspace volume, known-motion check, noise, "
-            "comparison with another tracker).", rich=True))
+        outer.addWidget(c3)
+        how = Card("How it works", icon="info")
+        flow = QHBoxLayout()
+        flow.setSpacing(8)
+        steps = [("Videos", "one or two cameras"), ("Calibration", "stereo or 2D scale"), ("Points", "click; snaps to the centre"),
+                 ("Preview & tune", "check the hardest frames"), ("Track", "every frame"),
+                 ("Results", "status, warnings, exports"), ("Analyze", "3D, rigid body, noise")]
+        for i, (t, d) in enumerate(steps):
+            box = QFrame()
+            box.setProperty("tile", True)
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(10, 8, 10, 9)
+            bl.setSpacing(1)
+            bl.addWidget(label(f"{i + 1}", eyebrow=True, wrap=False))
+            tt = label(t, wrap=False)
+            tt.setStyleSheet("font-weight: 600;")
+            bl.addWidget(tt)
+            bl.addWidget(label(d, dim=True))
+            bl.addStretch(1)
+            flow.addWidget(box, 1)
+        how.lay.addLayout(flow)
         outer.addWidget(how)
         outer.addStretch(1)
 
     def on_enter(self):
         self.recent.clear()
         for p in self.ctx.recent():
-            it = QListWidgetItem(f"{os.path.splitext(os.path.basename(p))[0]}      {p}")
+            name = os.path.splitext(os.path.basename(p))[0]
+            ok = os.path.isfile(p)
+            it = QListWidgetItem()
             it.setData(Qt.UserRole, p)
-            if not os.path.isfile(p):
-                it.setForeground(Qt.gray)
+            w = QWidget()
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+            h = QHBoxLayout(w)
+            h.setContentsMargins(4, 0, 4, 0)
+            h.setSpacing(12)
+            ic = QLabel()
+            ic.setPixmap(pixmap("folder", theme.ACCENT if ok else theme.FG_FAINT, 18))
+            h.addWidget(ic)
+            n = label(name, wrap=False)
+            n.setStyleSheet(f"font-weight: 600; color: {theme.FG if ok else theme.FG_FAINT};")
+            h.addWidget(n)
+            path = ElidedLabel(p if ok else p + "   (not found)", dim=True)
+            h.addWidget(path, 1)
+            it.setSizeHint(QSize(0, 40))
+            if not ok:
                 it.setToolTip("File not found")
             self.recent.addItem(it)
+            self.recent.setItemWidget(it, w)
         if not self.ctx.recent():
-            it = QListWidgetItem("No recent projects yet")
+            it = QListWidgetItem("No recent projects yet. Create one with New project.")
             it.setFlags(Qt.NoItemFlags)
             self.recent.addItem(it)
 

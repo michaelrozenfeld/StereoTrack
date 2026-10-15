@@ -17,7 +17,7 @@ from stereotrack.core.video import FrameSource
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, VideoView, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, PageHeader, VideoView, banner, button, dspin, ispin, label
 
 
 def _dot(color: str) -> QPixmap:
@@ -66,7 +66,7 @@ class PointsPage(Page):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
-        top.addWidget(label("3  Points", h1=True, wrap=False))
+        top.addWidget(PageHeader(3, "Points"))
         self.tabs = QTabBar()
         self.tabs.addTab("Camera 1")
         self.tabs.addTab("Camera 2")
@@ -76,9 +76,8 @@ class PointsPage(Page):
         top.addStretch(1)
         top.addWidget(button("Fit view (F)", slot=lambda: self.view.fit()))
         ll.addLayout(top)
-        self.banner = label("")
-        self.banner.setStyleSheet(f"QLabel {{ background: #16323d; border: 1px solid #2d6f85; border-radius: 6px; "
-                                  f"padding: 8px 12px; font-size: 11pt; }}")
+        self.banner = banner("", "info")
+        self.banner.setStyleSheet(self.banner.styleSheet().replace("padding: 9px 12px;", "padding: 10px 14px; font-size: 10.5pt;"))
         ll.addWidget(self.banner)
         self.view = VideoView()
         self.view.clicked.connect(self._click)
@@ -101,13 +100,13 @@ class PointsPage(Page):
         self.list.currentRowChanged.connect(lambda _: self.redraw())
         c.lay.addWidget(self.list)
         r1 = QHBoxLayout()
-        r1.addWidget(button("＋ Add", slot=self.add_point))
+        r1.addWidget(button("Add", icon="plus", slot=self.add_point))
         r1.addWidget(button("Rename", slot=self.rename))
         r1.addWidget(button("Remove", slot=self.remove))
         c.lay.addLayout(r1)
         r2 = QHBoxLayout()
-        r2.addWidget(button("▲", tooltip="Move up", slot=lambda: self.move(-1)))
-        r2.addWidget(button("▼", tooltip="Move down", slot=lambda: self.move(1)))
+        r2.addWidget(button("", icon="up", tooltip="Move up", slot=lambda: self.move(-1)))
+        r2.addWidget(button("", icon="down", tooltip="Move down", slot=lambda: self.move(1)))
         r2.addWidget(button("Clear in this camera", slot=self.clear_here))
         c.lay.addLayout(r2)
         rl.addWidget(c)

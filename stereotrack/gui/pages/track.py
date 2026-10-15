@@ -13,7 +13,7 @@ from stereotrack.core.pipeline import make_run_dir, run_tracking
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, ElidedLabel, PageHeader, StatTile, banner, button, dspin, ispin, label
 from ..workers import Task
 
 
@@ -33,15 +33,27 @@ class TrackPage(Page):
         lay = QVBoxLayout(body)
         lay.setContentsMargins(28, 22, 28, 22)
         lay.setSpacing(12)
-        lay.addWidget(label("5  Track", h1=True))
-        lay.addWidget(label("Every frame of every camera is tracked with the settings from step 4; nothing needs attention "
-                            "while it runs. Each run goes into a new folder, so earlier results are never overwritten.", dim=True))
-        self.summary = Card("What will happen")
+        lay.setContentsMargins(36, 28, 36, 28)
+        lay.setSpacing(16)
+        lay.addWidget(PageHeader(5, "Track", "Every frame of every camera is tracked with the settings from step 4; nothing "
+                                 "needs attention while it runs. Each run goes into a new folder, so earlier results are "
+                                 "never overwritten."))
+        self.summary = Card("What will happen", icon="run")
+        tiles = QHBoxLayout()
+        tiles.setSpacing(10)
+        self.t_cams, self.t_pts, self.t_frames, self.t_time = (StatTile("Cameras"), StatTile("Points"),
+                                                               StatTile("Frames per camera"), StatTile("Estimated time"))
+        for t in (self.t_cams, self.t_pts, self.t_frames, self.t_time):
+            tiles.addWidget(t, 1)
+        self.summary.lay.addLayout(tiles)
         self.sum_lbl = label("")
         self.sum_lbl.setTextFormat(Qt.RichText)
         self.summary.lay.addWidget(self.sum_lbl)
+        self.problems = banner("", "warn")
+        self.problems.setVisible(False)
+        self.summary.lay.addWidget(self.problems)
         lay.addWidget(self.summary)
-        opt = Card("Options")
+        opt = Card("Outputs", icon="film", subtitle="Tracks, exports and the summary are always written.")
         self.videos = QCheckBox("Write a full-length tracking video for each camera (template box and tracked point on "
                                 "every frame; adds a few minutes)")
         self.flagged = QCheckBox("Write a video of the flagged frames only (both cameras side by side, with reasons)")
@@ -79,33 +91,43 @@ class TrackPage(Page):
         adv.add(w)
         opt.lay.addWidget(adv)
         lay.addWidget(opt)
-        run = Card("Run")
+        run = Card("Run", icon="target")
         row = QHBoxLayout()
-        self.start_btn = button("▶  Start tracking", primary=True, slot=self.start)
-        self.cancel_btn = button("Cancel", danger=True, slot=self.cancel)
+        row.setSpacing(8)
+        self.start_btn = button("Start tracking", primary=True, big=True, icon="play", slot=self.start)
+        self.cancel_btn = button("Cancel", danger=True, big=True, icon="stop", slot=self.cancel)
         self.cancel_btn.setEnabled(False)
         row.addWidget(self.start_btn)
         row.addWidget(self.cancel_btn)
         row.addStretch(1)
+        self.open_btn = button("Open run folder", icon="folder", slot=self.open_folder)
+        self.open_btn.setEnabled(False)
+        self.results_btn = button("See results", primary=True, icon="arrow_right", slot=lambda: self.ctx.show_page("results"))
+        self.results_btn.setEnabled(False)
+        row.addWidget(self.open_btn)
+        row.addWidget(self.results_btn)
         run.lay.addLayout(row)
+        prow = QHBoxLayout()
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
-        run.lay.addWidget(self.bar)
-        self.msg = label("", dim=True)
+        self.bar.setTextVisible(False)
+        self.pct = label("", dim=True, wrap=False)
+        self.pct.setMinimumWidth(44)
+        self.pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        prow.addWidget(self.bar, 1)
+        prow.addWidget(self.pct)
+        run.lay.addLayout(prow)
+        self.msg = ElidedLabel("Ready when you are.", dim=True)
         run.lay.addWidget(self.msg)
+        self.log_box = Collapsible("Log", expanded=False)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(170)
-        run.lay.addWidget(self.log)
-        row2 = QHBoxLayout()
-        self.open_btn = button("Open run folder", slot=self.open_folder)
-        self.open_btn.setEnabled(False)
-        self.results_btn = button("See results  →", primary=True, slot=lambda: self.ctx.show_page("results"))
-        self.results_btn.setEnabled(False)
-        row2.addWidget(self.open_btn)
-        row2.addStretch(1)
-        row2.addWidget(self.results_btn)
-        run.lay.addLayout(row2)
+        self.log.setMinimumHeight(140)
+        self.log.setMaximumHeight(220)
+        self.log.setProperty("mono", True)
+        self.log.setStyleSheet('font-family: "Cascadia Mono", Consolas, monospace; font-size: 9pt;')
+        self.log_box.add(self.log)
+        run.lay.addWidget(self.log_box)
         lay.addWidget(run)
         lay.addStretch(1)
         self._loading = False
@@ -159,16 +181,18 @@ class TrackPage(Page):
             problems.append("A video is missing (step 1).")
         stereo = "yes, with epipolar and reprojection checks" if p.stereo else (
             "no (one camera)" if p.single_camera else "no calibration: 2D only")
-        self.sum_lbl.setText(
-            f"<table cellspacing=4><tr><td>Cameras</td><td><b>{len(cams)}</b></td></tr>"
-            f"<tr><td>Points</td><td><b>{M}</b> ({', '.join(p.point_names)})</td></tr>"
-            f"<tr><td>Frames</td><td><b>{max(n_track, 0)}</b> per camera (from frame {p.start_frame})</td></tr>"
-            f"<tr><td>Stereo 3D</td><td>{stereo}</td></tr>"
-            f"<tr><td>Template update</td><td>{p.params.updateMode}, min NCC {p.params.nccMin:.2f}</td></tr>"
-            f"<tr><td>Robust prediction</td><td>{'on' if any(p.params_for(c).robust for c in p.camera_ids) else 'off (MATLAB behaviour)'}</td></tr>"
-            f"<tr><td>Output</td><td>{p.runs_dir}\\Run_&lt;date-time&gt;</td></tr>"
-            f"<tr><td>Estimated time</td><td>about {max(est / 60, 0.1):.1f} min</td></tr></table>"
-            + "".join(f"<p style='color:{theme.WARN}'>⚠ {m}</p>" for m in problems))
+        self.t_cams.set(str(len(cams)), "stereo 3D" if p.stereo else "2D")
+        self.t_pts.set(str(M), ", ".join(p.point_names))
+        self.t_frames.set(f"{max(n_track, 0):,}", f"from frame {p.start_frame}")
+        self.t_time.set(f"~{max(est / 60, 0.1):.1f} min", "with the chosen outputs")
+        dim = theme.FG_DIM
+        rows = [("Stereo 3D", stereo), ("Template update", f"{p.params.updateMode}, min NCC {p.params.nccMin:.2f}"),
+                ("Robust prediction", "on" if any(p.params_for(c).robust for c in p.camera_ids) else "off (MATLAB behaviour)"),
+                ("Output", os.path.join(p.runs_dir, "Run_&lt;date-time&gt;"))]
+        self.sum_lbl.setText("<table cellspacing=0 cellpadding=3>" + "".join(
+            f"<tr><td style='color:{dim}; padding-right:18px'>{k}</td><td>{v}</td></tr>" for k, v in rows) + "</table>")
+        self.problems.setVisible(bool(problems))
+        self.problems.setText("<br>".join(problems))
         self.start_btn.setEnabled(not problems and self.task is None)
 
     def start(self):
@@ -190,6 +214,8 @@ class TrackPage(Page):
         cal = p.calibration if p.stereo else None
         of = p.output_frame
         self.log.clear()
+        self.log_box.btn.setChecked(True)
+        self.log_box._toggle(True)
         self.log.appendPlainText(f"Run folder: {run_dir}")
         scale = p.scale_calibration if p.single_camera else None
         self.task = Task(lambda prog, cancel: run_tracking(jobs, s, run_dir, cal, of, prog, cancel, scale=scale),
@@ -206,8 +232,10 @@ class TrackPage(Page):
 
     def _prog(self, f, m):
         self.bar.setValue(int(1000 * f))
+        self.pct.setText(f"{100 * f:.0f} %")
         el = time.time() - self._t0
-        self.msg.setText(f"{m}      ({el:.0f} s elapsed)")
+        eta = f" · about {el * (1 - f) / f / 60:.1f} min left" if f > 0.03 else ""
+        self.msg.setText(f"{m}  ·  {el:.0f} s elapsed{eta}")
 
     def _done(self, R):
         self.task = None
@@ -217,6 +245,8 @@ class TrackPage(Page):
         self.ctx.results = R
         self.ctx.results_changed.emit()
         self.bar.setValue(1000)
+        self.pct.setText("100 %")
+        self.msg.setText(f"Done in {R.elapsed_s:.0f} s.")
         self.cancel_btn.setEnabled(False)
         self.results_btn.setEnabled(True)
         self.log.appendPlainText(f"Done in {R.elapsed_s:.0f} s.")

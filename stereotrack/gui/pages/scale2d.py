@@ -14,7 +14,7 @@ from stereotrack.core.scale import UNITS, ScaleCalibration
 from stereotrack.core.video import FrameSource
 
 from .. import theme
-from ..widgets import Card, Pill, Timeline, VideoView, button, dspin, label
+from ..widgets import Card, PageHeader, Pill, Timeline, VideoView, banner, button, dspin, label
 
 REMINDER = ("<b>Redo the calibration whenever the camera is moved, bumped, zoomed or refocused, or the resolution changes.</b> "
             "The scale is only valid for motion in the plane where you measured the distance (the same distance from the camera), "
@@ -29,14 +29,13 @@ class Scale2DPanel(QWidget):
         self.pts: list[np.ndarray] = []
         self.calibrating = False
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 22, 28, 16)
-        lay.setSpacing(10)
-        lay.addWidget(label("2  Calibration (2D scale)", h1=True))
-        lay.addWidget(label("With one camera, calibration is a scale: click two points a known distance apart (for example "
-                            "the ends of a ruler, or two marks on the part), enter the real distance, and pixel motion is "
-                            "converted to millimetres. Without a calibration, tracks stay in pixels.", dim=True))
-        rem = label("⚠ " + REMINDER, rich=True)
-        rem.setStyleSheet(f"QLabel {{ background: #3a2a14; border: 1px solid {theme.WARN}; border-radius: 6px; padding: 8px 12px; }}")
+        lay.setContentsMargins(36, 28, 36, 20)
+        lay.setSpacing(14)
+        lay.addWidget(PageHeader(2, "Calibration", "With one camera, calibration is a scale: click two points a known "
+                                 "distance apart (for example the ends of a ruler, or two marks on the part), enter the real "
+                                 "distance, and pixel motion is converted to millimetres. Without a calibration, tracks stay "
+                                 "in pixels."))
+        rem = banner(REMINDER, "warn")
         lay.addWidget(rem)
         row = QHBoxLayout()
         self.cal_btn = button("Calibrate now…", primary=True, slot=self.start_calibrating)
@@ -66,10 +65,8 @@ class Scale2DPanel(QWidget):
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.banner = label("")
-        self.banner.setTextFormat(Qt.RichText)
-        self.banner.setStyleSheet("QLabel { background: #16323d; border: 1px solid #2d6f85; border-radius: 6px; "
-                                  "padding: 8px 12px; font-size: 11pt; }")
+        self.banner = banner("", "info")
+        self.banner.setStyleSheet(self.banner.styleSheet().replace("padding: 9px 12px;", "padding: 10px 14px; font-size: 10.5pt;"))
         ll.addWidget(self.banner)
         self.view = VideoView()
         self.view.setMinimumHeight(380)

@@ -13,7 +13,7 @@ from stereotrack.core.tracker import FLAG_NAMES, TEMPLATE_SOURCE_NAMES, TrackPar
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, Timeline, VideoView, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, PageHeader, Timeline, VideoView, banner, button, dspin, ispin, label
 from ..workers import PreviewEngine
 
 TIPS = {
@@ -74,7 +74,7 @@ class TunePage(Page):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
-        top.addWidget(label("4  Preview & tune", h1=True, wrap=False))
+        top.addWidget(PageHeader(4, "Preview & tune"))
         self.tabs = QTabBar()
         self.tabs.addTab("Camera 1")
         self.tabs.addTab("Camera 2")

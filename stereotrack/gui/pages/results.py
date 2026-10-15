@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
                                QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from stereotrack.core.gapfill import nan_runs
 from stereotrack.core.results import RunResults
@@ -19,7 +19,7 @@ from stereotrack.core.video import FrameSource
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, ElidedLabel, Timeline, VideoView, button, label
+from ..widgets import Card, ElidedLabel, PageHeader, Timeline, VideoView, banner, button, label
 
 LEVEL_COL = {"ok": theme.OK, "info": theme.INFO, "warning": theme.WARN, "problem": theme.BAD}
 
@@ -29,15 +29,16 @@ class Kpi(QFrame):
         super().__init__()
         self.setProperty("card", True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
-        self.v = label("–")
-        self.v.setStyleSheet("font-size: 20pt; font-weight: 600;")
+        lay.setContentsMargins(16, 10, 16, 12)
+        lay.setSpacing(2)
+        lay.addWidget(label(title.upper(), caption=True))
+        self.v = label("–", wrap=False)
+        self.v.setStyleSheet("font-size: 18pt; font-weight: 600;")
         lay.addWidget(self.v)
-        lay.addWidget(label(title, dim=True))
 
     def set(self, text, level="ok"):
         self.v.setText(text)
-        self.v.setStyleSheet(f"font-size: 20pt; font-weight: 600; color: {LEVEL_COL.get(level, theme.FG)};")
+        self.v.setStyleSheet(f"font-size: 18pt; font-weight: 600; color: {LEVEL_COL.get(level, theme.FG)};")
 
 
 def _plot(title="", ylabel="", xlabel="Frame") -> pg.PlotWidget:
@@ -61,9 +62,9 @@ class ResultsPage(Page):
         self.sources: dict[int, FrameSource] = {}
         self._recon = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setContentsMargins(24, 18, 24, 16)
         top = QHBoxLayout()
-        top.addWidget(label("6  Results", h1=True, wrap=False))
+        top.addWidget(PageHeader(6, "Results"))
         top.addSpacing(16)
         self.run_box = QComboBox()
         self.run_box.setMinimumWidth(280)
@@ -71,8 +72,8 @@ class ResultsPage(Page):
         top.addWidget(label("Run", dim=True, wrap=False))
         top.addWidget(self.run_box)
         top.addStretch(1)
-        top.addWidget(button("Open run folder", slot=self.open_folder))
-        exp = QPushButton("Export ▾")
+        top.addWidget(button("Open run folder", icon="folder", slot=self.open_folder))
+        exp = button("Export", icon="export")
         m = QMenu(exp)
         for text, fn in (("ProAnalyst TXT (raw) to a folder…", lambda: self.export_txt(False)),
                          ("ProAnalyst TXT (gap-filled) to a folder…", lambda: self.export_txt(True)),
@@ -85,7 +86,7 @@ class ResultsPage(Page):
             m.addAction(a)
         exp.setMenu(m)
         top.addWidget(exp)
-        top.addWidget(button("Analyze  →", primary=True, slot=lambda: ctx.show_page("analyze")))
+        top.addWidget(button("Analyze", primary=True, icon="arrow_right", slot=lambda: ctx.show_page("analyze")))
         lay.addLayout(top)
         self.empty = label("No run yet. Track the videos in step 5, or open a run folder from the File menu.", dim=True)
         lay.addWidget(self.empty)
@@ -105,14 +106,15 @@ class ResultsPage(Page):
             kp.addWidget(k)
         ol.addLayout(kp)
         mid = QHBoxLayout()
-        self.advice = QVBoxLayout()
-        adv_w = QWidget()
-        adv_w.setLayout(self.advice)
-        adv_s = QScrollArea()
-        adv_s.setWidgetResizable(True)
-        adv_s.setWidget(adv_w)
-        adv_s.setMinimumWidth(420)
-        mid.addWidget(adv_s, 2)
+        mid.setSpacing(10)
+        # one rich-text view for all advice items: separate word-wrapped labels
+        # in a scroll area get wrong heights and overlap
+        self.advice = QTextBrowser()
+        self.advice.setOpenExternalLinks(True)
+        self.advice.setMinimumWidth(420)
+        self.advice.setStyleSheet(f"QTextBrowser {{ background: {theme.BG2}; border: 1px solid {theme.BORDER}; "
+                                  f"border-radius: 10px; padding: 6px; }}")
+        mid.addWidget(self.advice, 2)
         self.table = QTableWidget()
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -258,17 +260,16 @@ class ResultsPage(Page):
         else:
             self.k_epi.set("–", "info")
         self.k_warn.set(str(len(R.warnings)), "ok" if not R.warnings else "warning")
-        while self.advice.count():
-            w = self.advice.takeAt(0).widget()
-            if w:
-                w.deleteLater()
+        items = []
         for a in diagnose(R):
             col = LEVEL_COL[a.level]
-            w = label(f"<b style='color:{col}'>{'✓' if a.level == 'ok' else '●'} {a.title}</b><br>{a.detail}"
-                      + (f"<br><i>What to do:</i> {a.action}" if a.action else ""), rich=True)
-            w.setStyleSheet(f"QLabel {{ border-left: 3px solid {col}; padding: 4px 8px; }}")
-            self.advice.addWidget(w)
-        self.advice.addStretch(1)
+            act = (f"<div style='color:{theme.FG_DIM}; margin-top:3px'><b>What to do:</b> {a.action}</div>"
+                   if a.action else "")
+            items.append(f"<table width='100%' cellspacing=0 cellpadding=0 style='margin-bottom:8px'><tr>"
+                         f"<td width=3 bgcolor='{col}'></td><td style='padding:4px 0 6px 10px'>"
+                         f"<b style='color:{col}'>{a.title}</b><div style='margin-top:2px'>{a.detail}</div>{act}"
+                         f"</td></tr></table>")
+        self.advice.setHtml("".join(items))
         cols = ["Camera", "Point", "Tracked", "Gaps", "Longest", "NCC median", "NCC min", "Original tpl", "Current tpl"] + \
             [FLAG_NAMES[i] for i in range(1, 8)] + (["Epipolar median"] if R.stereo else [])
         rows = []

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, Q
 
 from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, PageHeader, banner, button, dspin, ispin, label
 from ..workers import Task
 
 
@@ -496,8 +496,9 @@ class AnalyzePage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 14, 18, 14)
-        lay.addWidget(label("7  Analyze", h1=True))
+        lay.setContentsMargins(24, 18, 24, 16)
+        lay.setSpacing(10)
+        lay.addWidget(PageHeader(7, "Analyze"))
         self.note = label("", dim=True)
         lay.addWidget(self.note)
         split = QSplitter(Qt.Horizontal)

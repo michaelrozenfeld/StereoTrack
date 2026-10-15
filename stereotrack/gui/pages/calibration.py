@@ -9,8 +9,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, Q
 
 from stereotrack.core.calibration import StereoCalibration
 
+from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, Pill, button, dspin, label
+from ..widgets import Card, Collapsible, PageHeader, Pill, banner, button, dspin, label
 
 
 class CalibrationPage(Page):
@@ -31,9 +32,9 @@ class CalibrationPage(Page):
         self.stack.addWidget(self.scale2d)
         outer.addWidget(self.stack)
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(28, 22, 28, 22)
-        lay.setSpacing(12)
-        lay.addWidget(label("2  Calibration", h1=True))
+        lay.setContentsMargins(36, 28, 36, 28)
+        lay.setSpacing(16)
+        lay.addWidget(PageHeader(2, "Calibration"))
         self.intro = label("", dim=True)
         lay.addWidget(self.intro)
         card = Card("Stereo calibration")
@@ -163,7 +164,7 @@ class CalibrationPage(Page):
             self.summary.setText(
                 f"<table cellspacing=4>"
                 f"<tr><td>Source</td><td><b>{os.path.basename(cal.source) or '(embedded)'}</b> "
-                f"<span style='color:#9aa1ad'>{os.path.dirname(cal.source)}</span></td></tr>"
+                f"<span style='color:{theme.FG_DIM}'>{os.path.dirname(cal.source)}</span></td></tr>"
                 f"<tr><td>Units</td><td>{cal.units}</td></tr>"
                 f"<tr><td>Baseline</td><td>{cal.baseline:.2f} {cal.units}</td></tr>"
                 f"<tr><td>Focal length</td><td>Cam1 {c1.K[0, 0]:.1f} px, Cam2 {c2.K[0, 0]:.1f} px</td></tr>"

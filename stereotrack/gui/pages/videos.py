@@ -12,8 +12,9 @@ from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFormLayout, QGridLayo
 from stereotrack.core.proanalyst import camera_from_filename
 from stereotrack.core.video import VIDEO_EXTENSIONS, VIDEO_FILTER
 
+from .. import theme
 from ..main_window import Page
-from ..widgets import Card, Collapsible, Pill, button, dspin, ispin, label
+from ..widgets import Card, Collapsible, PageHeader, Pill, banner, button, dspin, ispin, label
 
 
 class VideoCard(Card):
@@ -24,7 +25,7 @@ class VideoCard(Card):
         self.thumb = label("Drop a video here\nor click Choose video…", dim=True)
         self.thumb.setAlignment(Qt.AlignCenter)
         self.thumb.setMinimumSize(360, 203)
-        self.thumb.setStyleSheet("QLabel { border: 1px dashed #4a505c; border-radius: 6px; }")
+        self.thumb.setStyleSheet(f"QLabel {{ border: 1px dashed {theme.BORDER2}; border-radius: 10px; background: {theme.BG}; }}")
         self.lay.addWidget(self.thumb)
         self.name = label("", wrap=True)
         self.info = label("", dim=True)
@@ -72,7 +73,7 @@ class VideoCard(Card):
             self.clear_btn.setEnabled(False)
             return
         self.clear_btn.setEnabled(True)
-        self.name.setText(f"<b>{os.path.basename(c.video)}</b><br><span style='color:#9aa1ad'>{os.path.dirname(c.video)}</span>")
+        self.name.setText(f"<b>{os.path.basename(c.video)}</b><br><span style='color:{theme.FG_DIM}'>{os.path.dirname(c.video)}</span>")
         self.name.setTextFormat(Qt.RichText)
         if not os.path.isfile(c.video):
             self.info.setText("⚠ File not found. Choose it again.")
@@ -102,11 +103,10 @@ class VideosPage(Page):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(28, 22, 28, 22)
-        lay.setSpacing(12)
-        lay.addWidget(label("1  Videos", h1=True))
-        lay.addWidget(label("Load the recordings. With two hardware-synchronized cameras (frame k of Camera 1 = frame k of "
-                            "Camera 2) you get 3D; with one camera you get sub-pixel 2D tracks.", dim=True))
+        lay.setContentsMargins(36, 28, 36, 28)
+        lay.setSpacing(16)
+        lay.addWidget(PageHeader(1, "Videos", "Load the recordings. With two hardware-synchronized cameras (frame k of "
+                                 "Camera 1 = frame k of Camera 2) you get 3D; with one camera you get sub-pixel 2D tracks."))
         mode = QHBoxLayout()
         self.two = QRadioButton("Two cameras (stereo, 3D)")
         self.one = QRadioButton("One camera (2D only)")
@@ -122,7 +122,7 @@ class VideosPage(Page):
         grid.setSpacing(14)
         self.cards = {1: VideoCard(self, 1), 2: VideoCard(self, 2)}
         grid.addWidget(self.cards[1], 0, 0)
-        self.swap_btn = button("⇄", tooltip="Swap Camera 1 and Camera 2", slot=self.swap)
+        self.swap_btn = button("", icon="swap", tooltip="Swap Camera 1 and Camera 2", slot=self.swap)
         self.swap_btn.setFixedWidth(40)
         grid.addWidget(self.swap_btn, 0, 1, Qt.AlignCenter)
         grid.addWidget(self.cards[2], 0, 2)

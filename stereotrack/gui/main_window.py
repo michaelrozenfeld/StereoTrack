@@ -14,7 +14,7 @@ from stereotrack import APP_NAME, ORG_NAME, __version__
 from stereotrack.core.project import PROJECT_EXT, Project
 
 from . import theme
-from .widgets import button, label
+from .widgets import ElidedLabel, app_settings, button, icon_button, label
 
 STEPS = [
     ("videos", "Videos", "Load one or two synchronized videos"),
@@ -52,29 +52,110 @@ class Page(QWidget):
 
 
 class StepButton(QPushButton):
-    def __init__(self, n, title, sub):
+    """One step in the sidebar: a status badge (number, ✓ or !) on a
+    connector line, the step name and its status in small text."""
+
+    BADGE = 26
+
+    def __init__(self, n, title, sub, first=False, last=False):
         super().__init__()
         self.n, self.title, self.sub = n, title, sub
+        self.first, self.last = first, last
+        self.state, self.tip = "todo", ""
+        self._hover = False
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(54)
+        self.setFixedHeight(56)
+        self.setAccessibleName(title)
+        self.setStyleSheet("QPushButton { border: none; background: transparent; min-height: 56px; max-height: 56px; padding: 0; }")
         self.set_state("todo")
 
     def set_state(self, state, tip=""):
-        icon = {"done": "✓", "warn": "!", "todo": str(self.n), "locked": str(self.n)}[state]
-        col = {"done": theme.OK, "warn": theme.WARN, "todo": theme.FG_DIM, "locked": "#555a64"}[state]
-        self.setText(f"  {icon}   {self.title.replace('&', '&&')}")
+        self.state, self.tip = state, tip
+        self.setText("")
         self.setToolTip((self.sub + ("\n" + tip if tip else "")).strip())
         self.setEnabled(state != "locked")
-        self.setStyleSheet(f"""
-            QPushButton {{ text-align: left; padding-left: 10px; border: none; border-left: 3px solid transparent;
-                          border-radius: 0; background: transparent; color: {theme.FG if state != 'locked' else '#555a64'};
-                          font-size: 11pt; }}
-            QPushButton:hover {{ background: {theme.BG3}; }}
-            QPushButton:checked {{ background: {theme.BG3}; border-left: 3px solid {theme.ACCENT}; font-weight: 600; }}
-            QPushButton::menu-indicator {{ width: 0; }}
-        """)
-        self._col = col
+        self.update()
+
+    def enterEvent(self, ev):
+        self._hover = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, ev):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QFont, QPainter, QPen
+
+        from .icons import pixmap
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect()
+        sel = self.isChecked()
+        locked = self.state == "locked"
+        if sel or (self._hover and not locked):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT_SOFT if sel else theme.BG3))
+            p.drawRoundedRect(QRectF(r.adjusted(10, 3, -10, -3)), 9, 9)
+        B = self.BADGE
+        cx, cy = 22 + B / 2, r.height() / 2
+        line = QColor(theme.OK if self.state == "done" else theme.BORDER2)
+        p.setPen(QPen(line, 2))
+        if not self.first:
+            p.drawLine(int(cx), 0, int(cx), int(cy - B / 2 - 3))
+        if not self.last:
+            p.drawLine(int(cx), int(cy + B / 2 + 3), int(cx), r.height())
+        badge = QRectF(cx - B / 2, cy - B / 2, B, B)
+        if sel:
+            fill, edge, fg = theme.ACCENT_FILL, theme.ACCENT_FILL, "#ffffff"
+        elif self.state == "done":
+            fill, edge, fg = theme.OK_SOFT, theme.OK, theme.OK
+        elif self.state == "warn":
+            fill, edge, fg = theme.WARN_SOFT, theme.WARN, theme.WARN
+        elif locked:
+            fill, edge, fg = theme.BG2, theme.BORDER2, theme.FG_FAINT
+        else:
+            fill, edge, fg = theme.BG3, "#4a5161", theme.FG_DIM
+        p.setPen(QPen(QColor(edge), 1.5))
+        p.setBrush(QColor(fill))
+        p.drawEllipse(badge)
+        if self.state == "done" and not sel:
+            pm = pixmap("check", fg, 14)
+            p.drawPixmap(int(cx - 7), int(cy - 7), pm)
+        elif self.state == "warn" and not sel:
+            pm = pixmap("alert", fg, 14)
+            p.drawPixmap(int(cx - 7), int(cy - 7.5), pm)
+        else:
+            f = QFont(self.font())
+            f.setPointSizeF(9)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor(fg))
+            p.drawText(badge, Qt.AlignCenter, str(self.n))
+        tx = int(cx + B / 2 + 12)
+        tw = r.width() - tx - 16
+        f = QFont(self.font())
+        f.setPointSizeF(10.5)
+        f.setWeight(QFont.DemiBold if sel else QFont.Medium)
+        p.setFont(f)
+        p.setPen(QColor(theme.FG_FAINT if locked else theme.FG))
+        status = self.tip or self.sub
+        fm = p.fontMetrics()
+        p.drawText(QRectF(tx, cy - fm.height() + 1, tw, fm.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(self.title, Qt.ElideRight, tw))
+        f2 = QFont(self.font())
+        f2.setPointSizeF(8.5)
+        p.setFont(f2)
+        fm2 = p.fontMetrics()
+        col = {"done": theme.FG_DIM, "warn": theme.WARN}.get(self.state, theme.FG_FAINT)
+        p.setPen(QColor(col))
+        p.drawText(QRectF(tx, cy + 2, tw, fm2.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   fm2.elidedText(status, Qt.ElideRight, tw))
+        p.end()
 
 
 class NewProjectDialog(QDialog):
@@ -118,7 +199,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(1500, 920)
-        self.settings = QSettings(ORG_NAME, APP_NAME)
+        self.settings = app_settings()
         self.project: Project | None = None
         self.results = None
         self.pages: dict[str, Page] = {}
@@ -142,26 +223,61 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
         self.rail = QWidget()
-        self.rail.setFixedWidth(210)
-        self.rail.setStyleSheet(f"background: {theme.BG2};")
+        self.rail.setObjectName("rail")
+        self.rail.setFixedWidth(250)
+        self.rail.setStyleSheet(f"QWidget#rail {{ background: {theme.BG2}; border-right: 1px solid {theme.BORDER}; }}")
         rl = QVBoxLayout(self.rail)
-        rl.setContentsMargins(0, 14, 0, 10)
-        rl.setSpacing(2)
-        self.proj_label = label("", h2=True)
-        self.proj_label.setContentsMargins(14, 0, 8, 10)
-        rl.addWidget(self.proj_label)
+        rl.setContentsMargins(0, 18, 0, 12)
+        rl.setSpacing(0)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(20, 0, 16, 0)
+        brand.setSpacing(10)
+        from .icon import render
+        logo = label("")
+        logo.setPixmap(render(30))
+        brand.addWidget(logo)
+        bn = label(APP_NAME, wrap=False)
+        bn.setStyleSheet("font-size: 12.5pt; font-weight: 700;")
+        brand.addWidget(bn, 1)
+        rl.addLayout(brand)
+        rl.addSpacing(18)
+        proj = QWidget()
+        proj.setObjectName("projBox")
+        proj.setStyleSheet(f"QWidget#projBox {{ background: {theme.BG3}; border: 1px solid {theme.BORDER}; "
+                           f"border-radius: 10px; }}")
+        pl = QVBoxLayout(proj)
+        pl.setContentsMargins(12, 9, 12, 10)
+        pl.setSpacing(2)
+        pl.addWidget(label("PROJECT", caption=True, wrap=False))
+        self.proj_label = ElidedLabel("")
+        self.proj_label.setStyleSheet("font-weight: 600; font-size: 10.5pt;")
+        pl.addWidget(self.proj_label)
+        pw = QHBoxLayout()
+        pw.setContentsMargins(12, 0, 12, 0)
+        pw.addWidget(proj)
+        rl.addLayout(pw)
+        rl.addSpacing(16)
+        cap = label("WORKFLOW", caption=True, wrap=False)
+        cap.setContentsMargins(22, 0, 0, 6)
+        rl.addWidget(cap)
         self.step_buttons: dict[str, StepButton] = {}
         for i, (key, title, sub) in enumerate(STEPS):
-            b = StepButton(i + 1, title, sub)
+            b = StepButton(i + 1, title, sub, first=i == 0, last=i == len(STEPS) - 1)
             b.clicked.connect(lambda _=False, k=key: self.show_page(k))
             rl.addWidget(b)
             self.step_buttons[key] = b
         rl.addStretch(1)
-        ver = label(f"{APP_NAME} {__version__}", dim=True)
-        ver.setContentsMargins(14, 0, 0, 0)
-        rl.addWidget(ver)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(16, 0, 12, 0)
+        foot.setSpacing(2)
+        ver = label(f"v{__version__}", dim=True, wrap=False)
+        foot.addWidget(ver, 1)
+        foot.addWidget(icon_button("help", "User guide (F1)", self.open_guide))
+        foot.addWidget(icon_button("log", "Open log folder", self.open_log_folder))
+        rl.addLayout(foot)
         h.addWidget(self.rail)
         self.stack = QStackedWidget()
+        self.stack.setObjectName("pages")
         h.addWidget(self.stack, 1)
         self.setCentralWidget(central)
         self.start = StartPage(self)
