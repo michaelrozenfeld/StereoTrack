@@ -109,7 +109,10 @@ class CalibrationPage(Page):
         base = os.path.splitext(cal.source)[0] if cal.source else os.path.join(self.project.folder, "calibration")
         f, _ = QFileDialog.getSaveFileName(self, "Save calibration", base + ".json", "JSON (*.json)")
         if f:
+            cal.source = f
             cal.save_json(f)
+            self.ctx.mark_dirty()
+            self.refresh()
 
     def remove(self):
         self.project.calibration = None

@@ -29,6 +29,8 @@ class Match:
     code: int = 7
     orig_peak: float = math.nan          # tracker: the original template's NCC for this point
     orig_xy: np.ndarray | None = None    # tracker: where the original template matched best
+    angle: float = 0.0                   # tracker: rotation of the original template (degrees)
+    orig_angle: float = math.nan         # tracker: best rotation of the original template
 
 
 def subpixel_offset(a: float, b: float, c: float, method: str) -> float:
@@ -96,6 +98,27 @@ def scale_template(tpl: np.ndarray, anchor: np.ndarray, s: float):
     return imresize(tpl, s), s * (anchor + 0.5) - 0.5
 
 
+def rotate_template(tpl: np.ndarray, anchor, deg: float) -> np.ndarray:
+    """Template turned by deg (counter-clockwise on screen) about the anchor.
+    Pixels from beyond the template's edge (its corners) are invalid: use it
+    with a circular mask (match_template radius)."""
+    if deg == 0:
+        return tpl
+    a = np.asarray(anchor, dtype=float)
+    M = cv2.getRotationMatrix2D((float(a[0]), float(a[1])), float(deg), 1.0)
+    return cv2.warpAffine(tpl, M, (tpl.shape[1], tpl.shape[0]), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def circle_mask(shape, anchor, radius: float) -> np.ndarray:
+    """1 inside the circle of the given radius about the anchor (clipped to
+    the template so no pixel from beyond its edge is used), else 0."""
+    h, w = shape[:2]
+    a = np.asarray(anchor, dtype=float)
+    r = min(radius, a[0] + 0.5, a[1] + 0.5, w - 0.5 - a[0], h - 0.5 - a[1])
+    ys, xs = np.mgrid[0:h, 0:w]
+    return (np.hypot(xs - a[0], ys - a[1]) <= r).astype(np.float32)
+
+
 def _argmax_colmajor(A: np.ndarray) -> tuple[int, int]:
     """(row, col) of the first maximum in MATLAB's column-major order."""
     k = int(np.argmax(A.ravel(order='F')))
@@ -104,14 +127,15 @@ def _argmax_colmajor(A: np.ndarray) -> tuple[int, int]:
 
 def match_template(frame: np.ndarray, tpl: np.ndarray, anchor, pred, R: float,
                    avoid_xy: np.ndarray | None, r0: float, method: str,
-                   with_margin: bool = True) -> Match:
+                   with_margin: bool = True, radius: float | None = None) -> Match:
     """NCC of tpl over every position that puts the tracked point within R px
     of pred, plus a one-pixel ring that detects a best match beyond the range.
 
     V[r, c] is the NCC with the tracked point at p0 + [c r]. Peaks within r0
     of avoid_xy (points already placed this frame) are not candidates. margin
     is the peak minus the best other local maximum more than r0 away (minus 0
-    if there is none).
+    if there is none). radius: compare only the template pixels within this
+    distance of the anchor (a circular template; None = the whole square).
     """
     Sh, Sw = tpl.shape[:2]          # square except for templates cropped at the image border
     anchor = np.asarray(anchor, dtype=float)
@@ -123,7 +147,12 @@ def match_template(frame: np.ndarray, tpl: np.ndarray, anchor, pred, R: float,
     if np.any(hi - lo < 2):
         return m                     # no interior left inside the frame
     patch = gray_patch(frame, lo[1], hi[1] + Sh - 1, lo[0], hi[0] + Sw - 1)
-    V = cv2.matchTemplate(patch, tpl.astype(np.float32, copy=False), cv2.TM_CCOEFF_NORMED).astype(np.float64)
+    if radius is None:
+        V = cv2.matchTemplate(patch, tpl.astype(np.float32, copy=False), cv2.TM_CCOEFF_NORMED).astype(np.float64)
+    else:
+        V = cv2.matchTemplate(patch, tpl.astype(np.float32, copy=False), cv2.TM_CCOEFF_NORMED,
+                              mask=circle_mask(tpl.shape, anchor, radius)).astype(np.float64)
+        V = np.clip(np.nan_to_num(V, nan=0.0, posinf=0.0, neginf=0.0), -1.0, 1.0)   # no contrast: 0, as unmasked
     m.V = V
     nr, nc = V.shape
     xs = m.p0[0] + np.arange(nc)

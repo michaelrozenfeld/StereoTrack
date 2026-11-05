@@ -43,6 +43,8 @@ def build_summary(R, software: str = "StereoTrack") -> list[str]:
                      f"min margin {q.get('marginMin'):.2f}, max coast {q.get('maxCoast')}, template update {q.get('updateMode')}, "
                      f"subpixel {q.get('subpixel')}, template padding {100 * q.get('templatePad', 0.5):.0f} %, "
                      f"scale step {100 * q.get('scaleStep', 0.02):.1f} %, recovery {q.get('recovery', 'rigid')}, "
+                     f"template {q.get('templateShape', 'square')}"
+                     + (f" with rotation search {q.get('rotationStep'):g}°" if q.get('rotationStep') else "") + ", "
                      + (f"ROBUST tracking on (group search up to {q.get('lostSearchMax', 6):g}x)" if q.get('robust')
                         else "robust tracking off (MATLAB behaviour)"))
     fr = P.get("frameRange")

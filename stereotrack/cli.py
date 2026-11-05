@@ -5,6 +5,7 @@
     stereotrack run <project.stproj> [--no-videos] [--filled]
     stereotrack import-matlab <TMConfig_Cam1.mat> [<TMConfig_Cam2.mat>] [--calibration C.mat] -o <project.stproj>
     stereotrack import-matlab <TMResults.mat> -o <project.stproj>
+    stereotrack batch <project.stproj> <video>... [--cam2 <video>...] [--track-review] [--no-videos]
     stereotrack reconstruct <run folder> [--rotation X -90]
     stereotrack summary <run folder>
 """
@@ -45,6 +46,35 @@ def cmd_run(a):
     print(f"\nDone in {time.time() - t:.1f} s -> {run_dir}")
     for w in R.warnings:
         print("  warning:", w)
+
+
+def cmd_batch(a):
+    """The project's points found in each video and tracked (see core/batch.py).
+    Two cameras: the videos are Camera 1's and --cam2 Camera 2's, paired in sorted order."""
+    from .core.batch import BatchItem, batch_dir, run_batch
+    from .core.project import Project
+    p = Project.load(a.project)
+    if a.no_videos:
+        p.run_settings.trackingVideos = False
+        p.run_settings.flaggedVideo = False
+    cam1 = sorted(a.videos)
+    if len(p.camera_ids) == 2:
+        cam2 = sorted(a.cam2 or [])
+        if len(cam2) != len(cam1):
+            sys.exit(f"Two cameras: give as many --cam2 videos as Camera 1 videos ({len(cam1)}).")
+        items = [BatchItem([v1, v2]) for v1, v2 in zip(cam1, cam2)]
+    else:
+        items = [BatchItem([v]) for v in cam1]
+    os.makedirs(p.runs_dir, exist_ok=True)
+    out = batch_dir(p)
+    run_batch(p, items, out, _progress, track_review=a.track_review)
+    print(f"\nBatch folder: {out}")
+    for it in items:
+        print(f"  {it.status:<8} {it.label}: {it.message}"
+              + (f" ({it.tracked_pct:.1f} % tracked)" if it.status == "tracked" else ""))
+        if it.status == "tracked":
+            p.runs.append(it.run_dir)
+    p.save()
 
 
 def cmd_import(a):
@@ -88,7 +118,7 @@ def cmd_summary(a):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"run", "import-matlab", "reconstruct", "summary"}
+    commands = {"run", "batch", "import-matlab", "reconstruct", "summary"}
     if not argv or argv[0] not in commands and not argv[0].startswith("-"):
         from .gui.app import run_gui
         return run_gui(argv[0] if argv else None)
@@ -99,6 +129,13 @@ def main(argv=None):
     r.add_argument("--no-videos", action="store_true")
     r.add_argument("--filled", action="store_true", help="export gap-filled tracks")
     r.set_defaults(fn=cmd_run)
+    b = sub.add_parser("batch", help="find the project's points in many videos and track them all")
+    b.add_argument("project")
+    b.add_argument("videos", nargs="+", help="videos (Camera 1's with two cameras)")
+    b.add_argument("--cam2", nargs="+", help="Camera 2 videos, paired with Camera 1's in sorted order")
+    b.add_argument("--track-review", action="store_true", help="also track videos whose points were not found confidently")
+    b.add_argument("--no-videos", action="store_true")
+    b.set_defaults(fn=cmd_batch)
     i = sub.add_parser("import-matlab", help="make a project from TMConfig_CamN.mat or TMResults.mat")
     i.add_argument("files", nargs="+")
     i.add_argument("--calibration")

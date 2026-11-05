@@ -165,15 +165,18 @@ class CalibrationWizard(QDialog):
             if n == 0:
                 raise ValueError("No images found.")
             det = Detector(spec)
-            d1, d2, labels, size = [], [], [], None
+            d1, d2, labels, size = [], [], [], [None, None]
             for k in range(n):
                 if cancel.is_set():
                     break
                 g1, g2 = load_gray(paths[0], s1[k][1]), load_gray(paths[1], s2[k][1])
                 if g1 is None or g2 is None:
                     continue
-                if size is None:
-                    size = g1.shape[:2]
+                if size[0] is None:
+                    size = [g1.shape[:2], g2.shape[:2]]
+                elif (g1.shape[:2], g2.shape[:2]) != tuple(size):
+                    raise ValueError(f"Images differ in size within a camera ({s1[k][0]}): each camera's images "
+                                     "must all have the same size.")
                 d1.append(det.detect(g1))
                 d2.append(det.detect(g2))
                 labels.append((s1[k][0], s2[k][0], s1[k][1], s2[k][1]))
@@ -238,8 +241,8 @@ class CalibrationWizard(QDialog):
 
     def _calibrate(self):
         try:
-            cal, rep = calibrate(self.dets[0], self.dets[1], self.size, self.model.currentText(), self.spec(),
-                                 source="")
+            cal, rep = calibrate(self.dets[0], self.dets[1], self.size[0], self.model.currentText(), self.spec(),
+                                 source="", image_size2=self.size[1])
         except Exception as e:  # noqa: BLE001
             self.res_text.setPlainText(f"Calibration failed: {e}")
             return
@@ -249,14 +252,10 @@ class CalibrationWizard(QDialog):
                  f"Camera 2 focal length {cal.cam2.K[0, 0]:.1f} px, principal point ({cal.cam2.K[0, 2]:.1f}, {cal.cam2.K[1, 2]:.1f})",
                  f"Distortion Cam1 k={np.round(cal.cam1.radial, 5).tolist()} p={np.round(cal.cam1.tangential, 5).tolist()}",
                  f"Distortion Cam2 k={np.round(cal.cam2.radial, 5).tolist()} p={np.round(cal.cam2.tangential, 5).tolist()}",
-                 "", "Per-view mean error (px), Camera 1 / Camera 2:"]
-        v1 = [d.ok for d in self.dets[0]]
-        v2 = [d.ok for d in self.dets[1]]
-        e1 = iter(rep.per_view1)
-        e2 = iter(rep.per_view2)
+                 "", "Per-pair mean error (px), Camera 1 / Camera 2 (– = not used: the board was not found in both):"]
+        err = {k: (a, b) for k, a, b in zip(rep.pairs, rep.per_view1, rep.per_view2)}
         for k, lab in enumerate(self.labels):
-            a = f"{next(e1):.3f}" if v1[k] else "  –  "
-            b = f"{next(e2):.3f}" if v2[k] else "  –  "
+            a, b = (f"{v:.3f}" for v in err[k]) if k in err else ("  –  ", "  –  ")
             lines.append(f"  {lab[0]:<30} {a:>7}  {b:>7}")
         self.res_text.setPlainText("\n".join(lines))
 

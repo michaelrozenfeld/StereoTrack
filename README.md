@@ -22,6 +22,18 @@ Windows app. It is a Python translation of the LE-RRO lab's MATLAB tracker (`TM_
 `Videos → Calibration → Points → Preview & tune → Track → Results → Analyze`, each a step in the left rail. Every
 MATLAB parameter is available under *Advanced* with the MATLAB default.
 
+**Batch tracking** (Track page or *Tools → Batch tracking…*; headless: `stereotrack batch PROJECT.stproj V1.mp4 V2.mp4 …
+[--cam2 …]`): the project's points are the template. In each new video (or video pair) they are found on the first frame
+anywhere in the image, as their layout (all templates matched together, so identical markers keep their identities),
+snapped to the marker centres, checked (layout NCC and margin, every point's NCC, no collisions, epipolar distance with a
+calibration) and tracked with the project's settings into `runs/Batch_<date>/`, with a `batch_summary.csv`. Videos that
+fail a check are marked *needs review*: click the points in the batch window and accept, or leave them out. The layout is
+searched over position only, not rotation or zoom.
+
+**Rotating markers** (*Preview & tune → Advanced*, both off by default = MATLAB): *Template shape: Circle* compares only
+the pixels inside the template's inscribed circle; *Rotation search step* also tries the original template turned a few
+degrees each way. `python tools/rotation.py` compares them on markers rotating ±14° (see the results there).
+
 ## Verification against the MATLAB programs
 
 | Check | Result |
@@ -35,6 +47,7 @@ MATLAB parameter is available under *Advanced* with the MATLAB default.
 | Gap filling | 1e-13 |
 | Step 3 tilt / volume | 1e-9° ; 520.5287 mm³ (MATLAB 520.529), 51.78 mm³ automatic alpha (README 51.8) |
 | Comparison script | same displacements (240.984 / 242.035 px, 10.0235 / 10.0465 mm), offsets, limits of agreement |
+| Stereo calibration (synthetic rig, known answer) | R within 0.1°, T within 1 mm of 121 mm; JSON and project round trip exact |
 | Synthetic known-answer tests | RMS < 0.06 px, no pixel locking, no identity swaps, reacquisition on the reappearing frame, scale following |
 
 The remaining tracking differences come from the video decoder: MATLAB's and FFmpeg's YUV→RGB conversions differ by a

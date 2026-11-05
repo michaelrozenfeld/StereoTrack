@@ -107,6 +107,13 @@ class TrackPage(Page):
         row.addWidget(self.open_btn)
         row.addWidget(self.results_btn)
         run.lay.addLayout(row)
+        brow = QHBoxLayout()
+        brow.addWidget(label("Many videos of the same setup? Track them all with these points and settings:", dim=True))
+        self.batch_btn = button("Batch tracking…", icon="film", slot=self.ctx.batch_tracking,
+                                tooltip="Find this project's points in each new video automatically, then track every video.")
+        brow.addWidget(self.batch_btn)
+        brow.addStretch(1)
+        run.lay.addLayout(brow)
         prow = QHBoxLayout()
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -195,6 +202,7 @@ class TrackPage(Page):
         self.problems.setVisible(bool(problems))
         self.problems.setText("<br>".join(problems))
         self.start_btn.setEnabled(not problems and self.task is None)
+        self.batch_btn.setEnabled(not problems and self.task is None)
 
     def start(self):
         p = self.project

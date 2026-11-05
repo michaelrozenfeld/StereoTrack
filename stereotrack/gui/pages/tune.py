@@ -43,6 +43,14 @@ TIPS = {
               "original's position, so it does not drift off the marker (several px on the lab's delta video)\n"
               "• markers close to the image border stay trackable\nMatches are still accepted only when confident and "
               "unambiguous.",
+    "shape": "Square (MATLAB): every template pixel is compared. Circle: only the pixels within the circle inscribed in "
+             "the template, so the compared area is the same at any rotation of the part (the square's corners turn the "
+             "most). Recommended when markers rotate and something with strong contrast (an edge, a line, texture) is near "
+             "them; combine with a smaller template padding (about 0.25) so the circle holds little background.",
+    "rotation": "Not in the MATLAB code (0 = off). Each frame the original template is also tried turned this many degrees "
+                "each way from its last best angle, as the scale search does for size (uses a circular template). Keeps the "
+                "NCC high on rotating parts, at about twice the tracking time; on footage with strong straight edges near "
+                "the markers a circular template alone was steadier in tests.",
     "lostmax": "Robust tracking: how far from where the points were last seen the group search may reach, in search "
                "half-sizes. Larger finds points after longer or faster losses, with more risk of a wrong match.",
     "recovery": "Points move together: after max coast frames, a lost point's search follows the mean motion of the others "
@@ -143,6 +151,10 @@ class TunePage(Page):
         self.pad = dspin(0.5, 0.1, 3, 0.05, 2, " × D", TIPS["pad"])
         self.scale = dspin(0.02, 0, 0.2, 0.005, 3, "", TIPS["scale"])
         self.upd = dspin(0.9, 0, 1, 0.01, 2, "", TIPS["update"])
+        self.shape = QComboBox()
+        self.shape.addItems(["Square (MATLAB)", "Circle"])
+        self.shape.setToolTip(TIPS["shape"])
+        self.rot = dspin(0.0, 0, 15, 0.5, 1, "°", TIPS["rotation"])
         self.excl = dspin(0.5, 0.1, 2, 0.05, 2, " × D", TIPS["excl"])
         self.recovery = QComboBox()
         self.recovery.addItems(["Points move together (rigid)", "Independent points"])
@@ -160,6 +172,8 @@ class TunePage(Page):
         af.addRow("Sub-pixel fit", self.subpix)
         af.addRow("Template padding", self.pad)
         af.addRow("Scale search step", self.scale)
+        af.addRow("Template shape", self.shape)
+        af.addRow("Rotation search step", self.rot)
         af.addRow("Refresh current ≥", self.upd)
         af.addRow("Exclusion / collision", self.excl)
         af.addRow("Lost-point recovery", self.recovery)
@@ -173,12 +187,12 @@ class TunePage(Page):
         adv.add(button("Restore defaults", slot=self.restore_defaults))
         s.lay.addWidget(adv)
         rl.addWidget(s)
-        for w in (self.ncc, self.margin, self.pad, self.scale, self.upd, self.excl, self.ov1, self.ov2):
+        for w in (self.ncc, self.margin, self.pad, self.scale, self.upd, self.excl, self.ov1, self.ov2, self.rot):
             w.valueChanged.connect(self._param_changed)
         self.coast.valueChanged.connect(self._param_changed)
         self.robust.toggled.connect(self._param_changed)
         self.lostmax.valueChanged.connect(self._param_changed)
-        for w in (self.mode, self.subpix, self.recovery):
+        for w in (self.mode, self.subpix, self.recovery, self.shape):
             w.currentIndexChanged.connect(self._param_changed)
         self.override.toggled.connect(self._param_changed)
 
@@ -264,6 +278,8 @@ class TunePage(Page):
         self.subpix.setCurrentText(q.subpixel)
         self.pad.setValue(q.templatePad)
         self.scale.setValue(q.scaleStep)
+        self.shape.setCurrentIndex(1 if q.templateShape == "circle" else 0)
+        self.rot.setValue(q.rotationStep)
         self.upd.setValue(q.updateNccMin)
         self.excl.setValue(q.exclusionFactor)
         self.recovery.setCurrentIndex(0 if q.recovery == "rigid" else 1)
@@ -287,6 +303,8 @@ class TunePage(Page):
         q.subpixel = self.subpix.currentText()
         q.templatePad = self.pad.value()
         q.scaleStep = self.scale.value()
+        q.templateShape = "circle" if self.shape.currentIndex() == 1 else "square"
+        q.rotationStep = self.rot.value()
         q.updateNccMin = self.upd.value()
         q.exclusionFactor = self.excl.value()
         q.recovery = "rigid" if self.recovery.currentIndex() == 0 else "independent"

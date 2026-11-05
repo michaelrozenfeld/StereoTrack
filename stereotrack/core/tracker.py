@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .ncc import Match, crop_to_frame, cut_template, match_template, scale_template
+from .ncc import Match, crop_to_frame, cut_template, match_template, rotate_template, scale_template
 
 FLAG_NAMES = ["tracked", "tracked, jump", "reacquired", "low NCC", "ambiguous",
               "search edge", "collision", "outside frame", "not analysed"]
@@ -33,6 +33,7 @@ FLAG_HELP = [
 ]
 
 TEMPLATE_SOURCE_NAMES = ["none", "original", "current"]
+TEMPLATE_SHAPES = ["square", "circle"]
 UPDATE_MODES = ["Anchored", "Fixed", "Every frame"]
 SUBPIXEL_METHODS = ["Gaussian", "Parabolic"]
 RECOVERY_MODES = ["rigid", "independent"]
@@ -61,6 +62,12 @@ class TrackParams:
                                     # 'jump' or 'reacquired' step does not set the velocity
     lostSearchMax: float = 6.0      # robust: the group search for lost points reaches at most this many
                                     # search half-sizes from where they were last seen
+    # Rotation (not in the MATLAB code; defaults = MATLAB behaviour):
+    templateShape: str = "square"   # 'circle': only the template pixels within the inscribed circle are compared,
+                                    # so the compared area is the same at any rotation (corners turn the most)
+    rotationStep: float = 0.0       # degrees; > 0: the original template is also tried turned this much each way
+                                    # from its last best angle (as scaleStep for size); implies a circular template
+    maxRotation: float = 30.0       # degrees: the original template is never turned further than this
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -130,10 +137,11 @@ class TrackerState:
     lastG: np.ndarray            # G when each point was last tracked
     lastStep: np.ndarray | None = None   # (M, 2) last frame-to-frame displacement (robust predictions)
     peakRef: np.ndarray | None = None    # (M,) typical NCC of each point's accepted matches (robust)
+    angle: np.ndarray | None = None      # (M,) best rotation of the original template, degrees (rotationStep)
 
     def copy(self) -> "TrackerState":
         s = copy.copy(self)
-        for k in ("last", "lastT", "prev", "prevT", "steps", "curAnchor", "scale", "G", "lastG", "lastStep", "peakRef"):
+        for k in ("last", "lastT", "prev", "prevT", "steps", "curAnchor", "scale", "G", "lastG", "lastStep", "peakRef", "angle"):
             if getattr(self, k) is not None:
                 setattr(s, k, getattr(self, k).copy())
         s.cur = list(self.cur)   # arrays are replaced, never modified in place
@@ -158,6 +166,7 @@ def initial_state(cfg: CameraConfig) -> TrackerState:
         lastG=np.zeros((M, 2)),
         lastStep=np.full((M, 2), np.nan),
         peakRef=np.full(M, np.nan),
+        angle=np.zeros(M),
     )
 
 
@@ -176,6 +185,7 @@ class FrameOutput:
     surf: list   # per point: dict(V, p0, src) or None
     origPeak: np.ndarray | None = None   # original template's NCC of the accepted match
     origXY: np.ndarray | None = None     # where the original template matched best
+    angle: np.ndarray | None = None      # best rotation of the original template (rotationStep)
 
 
 def failure_code(m: Match, P: TrackParams) -> int:
@@ -189,6 +199,27 @@ def failure_code(m: Match, P: TrackParams) -> int:
     if m.margin < P.marginMin:
         return 4
     return 0
+
+
+def _circle(P: TrackParams) -> bool:
+    return P.templateShape == "circle" or P.rotationStep > 0
+
+
+def _radius(cfg: CameraConfig, i: int, f: float):
+    """Circular template: radius of the inscribed circle of point i's template at scale f (None = square)."""
+    return 0.5 * (cfg.templates[i].shape[0] - 1) * f if _circle(cfg.params) else None
+
+
+def _angle(st: TrackerState, i: int) -> float:
+    return float(st.angle[i]) if st.angle is not None and np.isfinite(st.angle[i]) else 0.0
+
+
+def original_template(cfg: CameraConfig, i: int, f: float, ang: float = 0.0):
+    """Point i's original template at scale f, turned by ang degrees: (tpl, anchor, circle radius or None)."""
+    tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], f)
+    if ang:
+        tpl = rotate_template(tpl, a, ang)
+    return tpl, a, _radius(cfg, i, f)
 
 
 def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: float, avoid):
@@ -212,6 +243,10 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
         scales = [st.scale[i]]
     else:
         scales = [st.scale[i] * (1 + P.scaleStep) ** e for e in (-1, 0, 1)]
+    a0 = _angle(st, i)
+    trials = [(f, a0) for f in scales]
+    if P.rotationStep > 0:
+        trials += [(st.scale[i], a0 + d) for d in (-P.rotationStep, P.rotationStep) if abs(a0 + d) <= P.maxRotation]
     best = None
     cur_peak = math.nan
     orig_scale = math.nan
@@ -221,13 +256,13 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
     for s in sources:
         if s == 1:
             m = None
-            for f in scales:
+            for f, ang in trials:
                 f = min(max(f, 0.5), 2.0)
-                tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], f)
+                tpl, a, rad = original_template(cfg, i, f, ang)
                 if P.robust:
                     tpl, a = crop_to_frame(tpl, a, pred, R, frame.shape, 0.5 * cfg.size_px[i] * f + 1)
-                mf = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel)
-                mf.scale = f
+                mf = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel, radius=rad)
+                mf.scale, mf.angle = f, ang
                 if m is None or math.isnan(m.peak) or mf.peak > m.peak:
                     m = mf
             orig_scale = m.scale
@@ -236,9 +271,10 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
             orig_m = m
         else:
             tpl, a = st.cur[i], st.curAnchor[i]
+            rad = _radius(cfg, i, st.scale[i])
             if P.robust:
                 tpl, a = crop_to_frame(tpl, a, pred, R, frame.shape, 0.5 * cfg.size_px[i] * st.scale[i] + 1)
-            m = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel)
+            m = match_template(frame, tpl, a, pred, R, avoid, r0, P.subpixel, radius=rad)
             cur_peak = m.peak
         m.src = s
         m.code = failure_code(m, P)
@@ -248,10 +284,10 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
         # The original is judged near the current template's match only: its best peak in the whole
         # window may be a neighbouring marker.
         f = orig_m.scale
-        tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], f)
+        tpl, a, rad = original_template(cfg, i, f, orig_m.angle)
         rr = REANCHOR_FRAC * cfg.size_px[i] * f
         tpl, a = crop_to_frame(tpl, a, best.xy, rr, frame.shape, 0.5 * cfg.size_px[i] * f + 1)
-        loc = match_template(frame, tpl, a, best.xy, rr, None, r0, P.subpixel, with_margin=False)
+        loc = match_template(frame, tpl, a, best.xy, rr, None, r0, P.subpixel, with_margin=False, radius=rad)
         loc.scale = f
     else:
         loc = None
@@ -266,6 +302,7 @@ def match_point(frame, cfg: CameraConfig, st: TrackerState, i: int, pred, R: flo
         best.scale = loc.scale
         best.src = 1
         orig_peak, orig_xy = loc.peak, loc.xy
+    best.orig_angle = orig_m.angle if orig_m is not None else math.nan
     best.orig_peak = orig_peak
     best.orig_xy = orig_xy
     return best, cur_peak, orig_scale
@@ -287,6 +324,8 @@ def _accept(o: FrameOutput, i: int, best: Match, keep_surfaces: bool, pss: int, 
             if best.orig_xy is not None:
                 o.origXY[i] = best.orig_xy
         o.resid[i] = float(np.hypot(*(best.xy - o.pred[i])))
+        if o.angle is not None:
+            o.angle[i] = best.orig_angle
         if pss == 2:
             o.flag[i] = 2
         else:
@@ -367,9 +406,9 @@ def group_search(frame, cfg: CameraConfig, st: TrackerState, idx, t: int):
     cnt = np.zeros_like(acc)
     r0 = P.exclusionFactor * float(np.min(cfg.size_px[idx]))
     for i in idx:
-        tpl, a = scale_template(cfg.templates[i], cfg.anchors[i], st.scale[i])
+        tpl, a, rad = original_template(cfg, i, st.scale[i], _angle(st, i))
         tpl, a = crop_to_frame(tpl, a, st.last[i], reach, frame.shape, 0.5 * cfg.size_px[i] * st.scale[i] + 1)
-        m = match_template(frame, tpl, a, st.last[i], reach, None, r0, P.subpixel, with_margin=False)
+        m = match_template(frame, tpl, a, st.last[i], reach, None, r0, P.subpixel, with_margin=False, radius=rad)
         if m.V is None:
             continue
         off = np.round(m.p0 - st.last[i]).astype(int) + K       # shift of V[0, 0] in the grid
@@ -437,7 +476,7 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
         xy=np.full((M, 2), np.nan), pred=pred, R=R, peak=np.full(M, np.nan), margin=np.full(M, np.nan),
         resid=np.full(M, np.nan), src=np.zeros(M, np.uint8), flag=np.zeros(M, np.uint8),
         scale=np.full(M, np.nan), box=np.full((M, 4), np.nan), surf=[None] * M, origPeak=np.full(M, np.nan),
-        origXY=np.full((M, 2), np.nan))
+        origXY=np.full((M, 2), np.nan), angle=np.full(M, np.nan))
     cur_peak = np.full(M, np.nan)
     G = st.G.copy()
     for pss in (1, 2):
@@ -518,6 +557,8 @@ def track_frame(st: TrackerState, frame: np.ndarray, t: int, cfg: CameraConfig,
         st.lastG[i] = G
         if not np.isnan(o.scale[i]):
             st.scale[i] = o.scale[i]
+        if st.angle is not None and np.isfinite(o.angle[i]):
+            st.angle[i] = o.angle[i]
         # Anchored: the current template is refreshed while it still matches
         # well itself, cut at the accepted (drift-free when possible) position.
         refresh = P.updateMode == "Every frame" or (P.updateMode == "Anchored" and cur_peak[i] >= P.updateNccMin)

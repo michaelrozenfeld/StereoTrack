@@ -191,9 +191,10 @@ class StereoCalibration:
         raise ValueError("Unsupported calibration file: " + path)
 
     @classmethod
-    def from_opencv(cls, K1, d1, K2, d2, R, T, image_size=None, units="mm", source="") -> "StereoCalibration":
+    def from_opencv(cls, K1, d1, K2, d2, R, T, image_size=None, units="mm", source="",
+                    image_size2=None) -> "StereoCalibration":
         """From OpenCV stereoCalibrate output (0-based pixel centres)."""
-        def cam(K, d):
+        def cam(K, d, image_size):
             K = np.asarray(K, float).copy()
             K[0, 2] += 1.0
             K[1, 2] += 1.0
@@ -202,7 +203,8 @@ class StereoCalibration:
             radial = np.array([d[0], d[1], d[4]]) if d[4] != 0 else np.array([d[0], d[1]])
             return CameraModel(K=K, radial=radial, tangential=np.array([d[2], d[3]]),
                                image_size=tuple(image_size) if image_size else None)
-        return cls(cam1=cam(K1, d1), cam2=cam(K2, d2), R=np.asarray(R, float), t=np.asarray(T, float).ravel(),
+        return cls(cam1=cam(K1, d1, image_size), cam2=cam(K2, d2, image_size2 or image_size), R=np.asarray(R, float),
+                   t=np.asarray(T, float).ravel(),
                    units=units, source=source)
 
     @classmethod
@@ -229,6 +231,9 @@ class StereoCalibration:
 
     @classmethod
     def from_dict(cls, d: dict) -> "StereoCalibration":
+        if "camera1" not in d or "camera2" not in d:
+            raise ValueError("Not a stereo calibration file" + (f" (this is a '{d['format']}' file)" if d.get("format") else "")
+                             + ". Stereo calibrations describe two cameras; 2D scale calibrations are loaded with one camera.")
         return cls(cam1=CameraModel.from_dict(d["camera1"]), cam2=CameraModel.from_dict(d["camera2"]),
                    R=np.asarray(d["R"], float).reshape(3, 3), t=np.asarray(d["t"], float).ravel(),
                    units=d.get("units", "mm"), source=d.get("source", ""), info=d.get("info", {}) or {})

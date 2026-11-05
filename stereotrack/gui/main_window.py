@@ -307,6 +307,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Show project folder", self.show_project_folder)
         self._act(m, "E&xit", self.close, QKeySequence.Quit)
         t = mb.addMenu("&Tools")
+        self._act(t, "Batch tracking…", self.batch_tracking)
         self._act(t, "Stereo calibration wizard…", self.calibration_wizard)
         self._act(t, "Convert a MATLAB calibration to JSON…", self.convert_calibration)
         self.gpu_act = self._act(t, "Use the GPU for video views", self.toggle_gpu)
@@ -570,6 +571,21 @@ class MainWindow(QMainWindow):
                 self.project.calibration = w.result_calibration
                 self.mark_dirty()
                 self.project_changed.emit()
+
+    def batch_tracking(self):
+        p = self.project
+        if p is None or not p.points_complete():
+            QMessageBox.information(self, "Batch tracking", "Open a project and place every point in every camera first "
+                                    "(step 3): those points are the template the batch looks for in each video.")
+            return
+        problems = p.border_problems() + [f"Camera {c} has no video." for c in p.camera_ids if not p.cameras[c - 1].video]
+        if problems:
+            QMessageBox.warning(self, "Batch tracking", "\n".join(problems))
+            return
+        from .batch_dialog import BatchDialog
+        BatchDialog(self).exec()
+        self.results_changed.emit()
+        self.refresh_steps()
 
     def convert_calibration(self):
         f, _ = QFileDialog.getOpenFileName(self, "MATLAB calibration (.mat with stereoParameters)", "", "MAT files (*.mat)")
