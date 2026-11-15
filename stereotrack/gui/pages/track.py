@@ -109,7 +109,7 @@ class TrackPage(Page):
         run.lay.addLayout(row)
         brow = QHBoxLayout()
         brow.addWidget(label("Many videos of the same setup? Track them all with these points and settings:", dim=True))
-        self.batch_btn = button("Batch tracking…", icon="film", slot=self.ctx.batch_tracking,
+        self.batch_btn = button("Batch tracking", icon="film", slot=self.ctx.batch_tracking,
                                 tooltip="Find this project's points in each new video automatically, then track every video.")
         brow.addWidget(self.batch_btn)
         brow.addStretch(1)

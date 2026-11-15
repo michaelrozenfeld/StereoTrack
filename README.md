@@ -22,13 +22,16 @@ Windows app. It is a Python translation of the LE-RRO lab's MATLAB tracker (`TM_
 `Videos → Calibration → Points → Preview & tune → Track → Results → Analyze`, each a step in the left rail. Every
 MATLAB parameter is available under *Advanced* with the MATLAB default.
 
-**Batch tracking** (Track page or *Tools → Batch tracking…*; headless: `stereotrack batch PROJECT.stproj V1.mp4 V2.mp4 …
+**Batch tracking** (*Batch tracking* in the sidebar, the Track page or *Tools*; headless: `stereotrack batch PROJECT.stproj V1.mp4 V2.mp4 …
 [--cam2 …]`): the project's points are the template. In each new video (or video pair) they are found on the first frame
 anywhere in the image, as their layout (all templates matched together, so identical markers keep their identities),
 snapped to the marker centres, checked (layout NCC and margin, every point's NCC, no collisions, epipolar distance with a
 calibration) and tracked with the project's settings into `runs/Batch_<date>/`, with a `batch_summary.csv`. Videos that
-fail a check are marked *needs review*: click the points in the batch window and accept, or leave them out. The layout is
-searched over position only, not rotation or zoom.
+fail a check are marked *needs review*: click the points on the Batch page and accept, or remove them. The batch is
+saved in its folder (`batch.json`) after every change and runs in the background, so the other steps stay usable while it
+works; reopening the project brings it back, and *Track all* continues where it stopped. A video accepted while the batch
+runs joins the queue, and tracked videos appear under Results as they finish. The layout is searched over position only,
+not rotation or zoom.
 
 **Rotating markers** (*Preview & tune → Advanced*, both off by default = MATLAB): *Template shape: Circle* compares only
 the pixels inside the template's inscribed circle; *Rotation search step* also tries the original template turned a few

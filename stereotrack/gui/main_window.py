@@ -57,9 +57,9 @@ class StepButton(QPushButton):
 
     BADGE = 26
 
-    def __init__(self, n, title, sub, first=False, last=False):
+    def __init__(self, n, title, sub, first=False, last=False, icon=None):
         super().__init__()
-        self.n, self.title, self.sub = n, title, sub
+        self.n, self.title, self.sub, self.icon = n, title, sub, icon
         self.first, self.last = first, last
         self.state, self.tip = "todo", ""
         self._hover = False
@@ -129,6 +129,8 @@ class StepButton(QPushButton):
         elif self.state == "warn" and not sel:
             pm = pixmap("alert", fg, 14)
             p.drawPixmap(int(cx - 7), int(cy - 7.5), pm)
+        elif self.icon:
+            p.drawPixmap(int(cx - 7), int(cy - 7), pixmap(self.icon, fg, 14))
         else:
             f = QFont(self.font())
             f.setPointSizeF(9)
@@ -211,6 +213,7 @@ class MainWindow(QMainWindow):
     # -- layout ---------------------------------------------------------------------------
     def _build(self):
         from .pages.analyze import AnalyzePage
+        from .pages.batch import BatchPage
         from .pages.calibration import CalibrationPage
         from .pages.points import PointsPage
         from .pages.results import ResultsPage
@@ -266,6 +269,14 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, k=key: self.show_page(k))
             rl.addWidget(b)
             self.step_buttons[key] = b
+        rl.addSpacing(14)
+        cap = label("MANY VIDEOS", caption=True, wrap=False)
+        cap.setContentsMargins(22, 0, 0, 6)
+        rl.addWidget(cap)
+        b = StepButton(0, "Batch tracking", "Track many videos with these points", first=True, last=True, icon="film")
+        b.clicked.connect(lambda _=False: self.show_page("batch"))
+        rl.addWidget(b)
+        self.step_buttons["batch"] = b
         rl.addStretch(1)
         foot = QHBoxLayout()
         foot.setContentsMargins(16, 0, 12, 0)
@@ -282,7 +293,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.start = StartPage(self)
         self.stack.addWidget(self.start)
-        for cls in (VideosPage, CalibrationPage, PointsPage, TunePage, TrackPage, ResultsPage, AnalyzePage):
+        for cls in (VideosPage, CalibrationPage, PointsPage, TunePage, TrackPage, ResultsPage, AnalyzePage, BatchPage):
             p = cls(self)
             self.pages[p.key] = p
             self.stack.addWidget(p)
@@ -307,7 +318,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Show project folder", self.show_project_folder)
         self._act(m, "E&xit", self.close, QKeySequence.Quit)
         t = mb.addMenu("&Tools")
-        self._act(t, "Batch tracking…", self.batch_tracking)
+        self._act(t, "Batch tracking", self.batch_tracking)
         self._act(t, "Stereo calibration wizard…", self.calibration_wizard)
         self._act(t, "Convert a MATLAB calibration to JSON…", self.convert_calibration)
         self.gpu_act = self._act(t, "Use the GPU for video views", self.toggle_gpu)
@@ -361,7 +372,7 @@ class MainWindow(QMainWindow):
 
     def next_step(self):
         keys = [s[0] for s in STEPS]
-        if self._current is None:
+        if self._current is None or self._current.key not in keys:
             return
         i = keys.index(self._current.key)
         if i + 1 < len(keys):
@@ -578,14 +589,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Batch tracking", "Open a project and place every point in every camera first "
                                     "(step 3): those points are the template the batch looks for in each video.")
             return
-        problems = p.border_problems() + [f"Camera {c} has no video." for c in p.camera_ids if not p.cameras[c - 1].video]
-        if problems:
-            QMessageBox.warning(self, "Batch tracking", "\n".join(problems))
-            return
-        from .batch_dialog import BatchDialog
-        BatchDialog(self).exec()
-        self.results_changed.emit()
-        self.refresh_steps()
+        self.show_page("batch")
 
     def convert_calibration(self):
         f, _ = QFileDialog.getOpenFileName(self, "MATLAB calibration (.mat with stereoParameters)", "", "MAT files (*.mat)")

@@ -5,7 +5,8 @@ import os
 import numpy as np
 import pytest
 
-from stereotrack.core.batch import BatchItem, batch_dir, find_points, first_frame, references, run_batch
+from stereotrack.core.batch import (Batch, BatchItem, batch_dir, find_points, first_frame, list_batches, references,
+                                   run_batch, work)
 from stereotrack.core.overlays import VideoWriter
 from stereotrack.core.project import PointCam, Project
 from stereotrack.core.results import RunResults
@@ -101,33 +102,77 @@ def test_two_cameras_and_cli(batch_setup, tmp_path):
     assert abs(R.cams[0].X[0, 0] - origins[2][0]) < 0.3 and abs(R.cams[1].X[0, 0] - origins[0][0]) < 0.3
 
 
-def test_batch_window(batch_setup, qtbot, monkeypatch):
-    """Find, correct a point by hand, accept, track, from the batch window."""
+def test_batch_is_saved_and_continued(batch_setup):
+    """Search only, close, reopen: the found points, a hand correction and the
+    state come back; an interrupted tracking is tracked again; the template's
+    last frame range does not limit the batch's videos."""
+    p0, vids, origins = batch_setup
+    p = Project.load(p0.path)
+    p.run_settings.frameRange = (0, 4)                   # left over from a normal run of the template project
+    b = Batch(batch_dir(p), p.point_names, [BatchItem([v]) for v in (vids[1], vids[2], vids[4])])
+    work(p, b)                                           # tracking off: search only
+    assert [it.status for it in b.items] == ["found", "found", "review"]
+    b.items[2].found[1].xy[:] = origins[0] + LAYOUT + 5  # corrected by hand and accepted
+    b.items[2].status = "found"
+    b.items[1].status = "tracking"                       # as if closed while tracking
+    b.save()
+    assert b.folder in list_batches(p)
+    b2 = Batch.load(b.folder)
+    assert [it.status for it in b2.items] == ["found"] * 3
+    np.testing.assert_allclose(b2.items[0].found[1].xy, b.items[0].found[1].xy)
+    np.testing.assert_allclose(b2.items[2].found[1].xy, origins[0] + LAYOUT + 5)
+    b2.tracking = True
+    work(p, b2)
+    assert [it.status for it in b2.items] == ["tracked"] * 3
+    assert [os.path.basename(it.run_dir) for it in b2.items] == ["trial1", "trial2", "empty"]
+    c = RunResults.load(b2.items[0].run_dir).cams[0]
+    assert np.isfinite(c.X[-1]).all() and c.n_frames == N
+    assert Batch.load(b.folder).items[0].run_dir == b2.items[0].run_dir
+    # the project's points changed: videos not tracked yet are searched again, tracked ones stay
+    b2.items.append(BatchItem([vids[3]], "found", found=dict(b2.items[0].found)))
+    assert b2.sync_points(p.point_names + ["extra"]) == 1
+    assert b2.items[-1].status == "pending" and b2.items[0].status == "tracked"
+
+
+def test_batch_page(batch_setup, qtbot, tmp_path):
+    """From the Batch page: find, correct a point by hand, accept, then track in
+    the background while another page is shown; reopening the project brings
+    the batch back."""
     from PySide6.QtWidgets import QApplication
     from stereotrack.gui import theme
-    from stereotrack.gui.batch_dialog import BatchDialog
     from stereotrack.gui.main_window import MainWindow
-    p, vids, origins = batch_setup
+    p0, vids, origins = batch_setup
+    p = Project.load(p0.path)
+    p.save(str(tmp_path / "gui" / "p.stproj"))
     theme.apply_theme(QApplication.instance())
     w = MainWindow()
     qtbot.addWidget(w)
     w.error = lambda *a, **k: pytest.fail(str(a))
     w.set_project(Project.load(p.path), "track")
-    dlg = BatchDialog(w)
-    qtbot.addWidget(dlg)
-    dlg.items = [BatchItem([vids[1]]), BatchItem([vids[4]])]
-    dlg._refresh()
-    dlg.find()
-    qtbot.waitUntil(lambda: dlg.task is None, timeout=60000)
-    assert [it.status for it in dlg.items] == ["found", "review"]
-    dlg.table.selectRow(1)                                   # the empty video: place the points by hand
+    w.batch_tracking()
+    page = w.pages["batch"]
+    assert w._current is page
+    page.batch.items = [BatchItem([vids[1]]), BatchItem([vids[4]])]
+    page._save()
+    page._refresh()
+    page.find()
+    qtbot.waitUntil(lambda: page.task is None, timeout=60000)
+    assert [it.status for it in page.items] == ["found", "review"]
+    assert w.step_buttons["batch"].state == "warn"
+    page.table.selectRow(1)                                  # the empty video: place the points by hand
     for xy in origins[0] + LAYOUT + [5, 5]:
-        dlg.click(*xy)
-    assert dlg.items[1].status == "review"
-    dlg.accept_points()
-    assert dlg.items[1].status == "found"
-    dlg.track()
-    qtbot.waitUntil(lambda: dlg.task is None, timeout=120000)
-    assert [it.status for it in dlg.items] == ["tracked", "tracked"]
-    assert all(it.run_dir in w.project.runs for it in dlg.items)
+        page.click(*xy)
+    assert page.items[1].status == "review"
+    page.accept_points()
+    assert page.items[1].status == "found"
+    page.track()
+    w.show_page("results")                                   # the batch keeps running meanwhile
+    qtbot.waitUntil(lambda: page.task is None, timeout=120000)
+    assert [it.status for it in page.items] == ["tracked", "tracked"]
+    assert all(it.run_dir in w.project.runs for it in page.items)
+    folder = page.batch.folder
+    w.set_project(Project.load(p.path), "batch")             # reopened: the saved batch and its runs come back
+    assert page.batch.folder == folder and [it.status for it in page.items] == ["tracked", "tracked"]
+    assert all(it.run_dir in w.project.runs for it in page.items)
+    assert w.step_buttons["batch"].state == "done"
     w.project.dirty = False

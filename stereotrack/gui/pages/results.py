@@ -222,7 +222,8 @@ class ResultsPage(Page):
         if self.R and self.R.run_dir and all(os.path.normcase(self.R.run_dir) != os.path.normcase(r) for r in runs):
             runs.append(self.R.run_dir)
         for r in runs[::-1]:
-            self.run_box.addItem(os.path.basename(r), r)
+            up = os.path.basename(os.path.dirname(r))
+            self.run_box.addItem((up + " / " if up.startswith("Batch_") else "") + os.path.basename(r), r)
         if self.R:
             i = self.run_box.findData(self.R.run_dir)
             if i >= 0:
