@@ -35,7 +35,10 @@ different lengths go to review. Each tracked video gets a quality grade from the
 open it in Results, or *Open as project* to work on it alone. The batch is saved in its folder (`batch.json`) after
 every change and runs in the background, so the other steps stay usable while it works; reopening the project brings it
 back, and *Start tracking* continues where it stopped. A video accepted while the batch runs joins the queue, and
-tracked videos appear under Results as they finish. The layout is searched over position only, not rotation or zoom.
+tracked videos appear under Results as they finish. A batch has a frame range (*Frames … to …*), and a video can have its
+own: the points are searched on its first frame, else on a few later ones (5, 10, 20 and 40 % into the range), and
+tracked from the frame where they are found. *Videos at once* tracks several videos in parallel, each in its own process
+(headless: `--workers N`). The layout is searched over position only, not rotation or zoom.
 
 **Rotating markers** (*Preview & tune → Advanced*, both off by default = MATLAB): *Template shape: Circle* compares only
 the pixels inside the template's inscribed circle; *Rotation search step* also tries the original template turned a few

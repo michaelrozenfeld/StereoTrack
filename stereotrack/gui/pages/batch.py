@@ -12,16 +12,28 @@ import numpy as np
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
-                               QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, first_frame, item_project, list_batches,
-                                    repair, work)
+from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, default_workers, first_frame, item_project,
+                                    list_batches, repair, work)
 from stereotrack.core.discfit import DISC_MIN_NCC, fit_disc
 
 from .. import theme
 from ..main_window import Page
 from ..widgets import ElidedLabel, PageHeader, VideoView, banner, button, label
 from ..workers import Task
+
+def _spin(lo, special, tip, slot):
+    """A frame number; its lowest value reads `special` (e.g. "end")."""
+    b = QSpinBox()
+    b.setRange(lo, 10 ** 7)
+    b.setSpecialValueText(special)
+    b.setKeyboardTracking(False)                 # changed once, on Enter or leaving the box: each change searches again
+    b.setToolTip(tip)
+    b.setMaximumWidth(100)
+    b.valueChanged.connect(slot)
+    return b
+
 
 QUALITY = {"ok": ("good", theme.OK), "info": ("good (notes)", theme.OK), "warning": ("check", theme.WARN),
            "problem": ("poor", theme.BAD)}
@@ -37,7 +49,7 @@ class BatchPage(Page):
         self.batch: Batch | None = None
         self._owner = None                      # the project the batch belongs to
         self.task: Task | None = None
-        self.frames: dict[str, np.ndarray] = {}
+        self.frames: dict[tuple[str, int], np.ndarray] = {}
         self._last = 0.0
         lay = QVBoxLayout(self)
         lay.setContentsMargins(36, 28, 36, 20)
@@ -71,6 +83,13 @@ class BatchPage(Page):
         self.pair_note = label("", dim=True, wrap=False)
         top.addWidget(self.pair_note)
         top.addStretch(1)
+        top.addWidget(label("Frames", wrap=False))
+        tip = ("Frame range of every video (0-based; a video can have its own, on the right). The points are searched "
+               "on the first frame, else on a few later ones, and tracked from where they are found.")
+        self.start_box = _spin(0, "", tip, self._batch_range)
+        self.end_box = _spin(0, "end", tip, self._batch_range)
+        for w in (self.start_box, label("to", wrap=False), self.end_box):
+            top.addWidget(w)
         lay.addLayout(top)
         split = QSplitter(Qt.Horizontal)
         lay.addWidget(split, 1)
@@ -106,11 +125,20 @@ class BatchPage(Page):
         row.addWidget(self.accept_btn)
         rl.addLayout(row)
         self.view = VideoView()
-        self.view.setMinimumHeight(360)
+        self.view.setMinimumHeight(240)
         self.view.clicked.connect(self.click)
         rl.addWidget(self.view, 1)
         rl.addWidget(label("Click a point to pick it, then click where it belongs. Wheel = zoom · right-drag = pan.",
                            dim=True))
+        row2 = QHBoxLayout()
+        row2.addWidget(label("This video's frames", wrap=False))
+        tip = "Frames of this video only; \"batch\" = the batch's range (top right)."
+        self.own_start = _spin(-1, "batch", tip, self._own_range)
+        self.own_end = _spin(0, "end", tip, self._own_range)
+        for w in (self.own_start, label("to", wrap=False), self.own_end):
+            row2.addWidget(w)
+        row2.addStretch(1)
+        rl.addLayout(row2)
         self.sel_info = label("", dim=True)
         rl.addWidget(self.sel_info)
         split.addWidget(right)
@@ -118,17 +146,26 @@ class BatchPage(Page):
         bottom = QHBoxLayout()
         self.track_btn = button("Start tracking", primary=True, icon="play", slot=self.track,
                                 tooltip="Track every video whose points are found (videos still being searched follow).")
-        self.with_review = QCheckBox("Also track videos that need review")
+        self.with_review = QCheckBox("Also track those needing review")
         self.with_review.toggled.connect(self._review_toggled)
         self.cancel_btn = button("Stop", danger=True, icon="stop", slot=self.cancel)
         self.open_btn = button("Open batch folder", icon="folder", slot=self.open_folder)
         self.project_btn = button("Open as project", slot=self.open_as_project,
                                   tooltip="Open the selected video as a project of its own (its points and run), "
                                           "e.g. to tune and track it again by hand. Saved next to its run.")
-        for w in (self.track_btn, self.with_review, self.cancel_btn):
+        self.workers = QSpinBox()
+        self.workers.setRange(1, max(1, os.cpu_count() or 1))
+        self.workers.setPrefix("Videos at once: ")
+        self.workers.setMaximumWidth(200)
+        self.workers.setToolTip("Videos tracked at the same time, each in its own process. More is faster until the "
+                                "processor or the memory is full (each video holds its frames); takes effect at the "
+                                "next start.")
+        self.workers.setValue(int(ctx.settings.value("batch_workers", default_workers())))
+        self.workers.valueChanged.connect(lambda v: ctx.settings.setValue("batch_workers", v))
+        for w in (self.track_btn, self.workers, self.with_review, self.cancel_btn):
             bottom.addWidget(w)
         bottom.addStretch(1)
-        bottom.addWidget(self.project_btn)
+        row2.addWidget(self.project_btn)          # acts on the selected video
         bottom.addWidget(self.open_btn)
         lay.addLayout(bottom)
         self.bar = QProgressBar()
@@ -186,8 +223,34 @@ class BatchPage(Page):
         self.problems.setText("<br>".join(probs))
         self.problems.setVisible(bool(probs))
         self._fill_batches()
+        self._show_range()
         self._refresh()
         self.show_selected()
+
+    def _show_range(self):
+        for w, v in ((self.start_box, self.batch.start), (self.end_box, self.batch.end or 0)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+
+    def _set_range(self, it, start, end):
+        n = self.batch.set_range(it, start, end)
+        if n:
+            self.msg.setText(f"The start frame changed: {n} videos will be searched again.")
+        if self.batch.folder and self._save():
+            self.find()
+        self._refresh()
+        self.show_selected()
+
+    def _batch_range(self, _=None):
+        self._set_range(None, self.start_box.value(), self.end_box.value() or None)
+
+    def _own_range(self, _=None):
+        r = self._selected()
+        if r is None:
+            return
+        s0 = self.own_start.value()
+        self._set_range(self.items[r], None if s0 < 0 else s0, self.own_end.value() or None)
 
     def _problems(self) -> list[str]:
         p = self.project
@@ -229,6 +292,7 @@ class BatchPage(Page):
         self.frames = {}
         self.msg.setText("Add videos to start.")
         self._fill_batches()
+        self._show_range()
         self._refresh()
         self.show_selected()
 
@@ -317,14 +381,23 @@ class BatchPage(Page):
         return min(rows) if rows else None
 
     # -- review ----------------------------------------------------------------------------------
-    def _frame(self, path):
-        if path not in self.frames:
-            self.frames[path] = first_frame(path)
-        return self.frames[path]
+    def _frame(self, it, path):
+        """The frame the item's points are on (searched on, before they are found)."""
+        k = it.frame if it.found else self.batch.range_of(it)[0]
+        if (path, k) not in self.frames:
+            self.frames[(path, k)] = first_frame(path, k)
+        return self.frames[(path, k)]
 
     def show_selected(self):
         r = self._selected()
         self.view.clear_overlay()
+        own = r is not None and r < len(self.items) and self.items[r].status not in ("tracking", "tracked")
+        for w, v in ((self.own_start, -1 if not own or self.items[r].start is None else self.items[r].start),
+                     (self.own_end, (self.items[r].end or 0) if own else 0)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.setEnabled(own)
+            w.blockSignals(False)
         if r is None or r >= len(self.items):
             self.view.set_frame(None)
             self.sel_info.setText("")
@@ -340,7 +413,7 @@ class BatchPage(Page):
         if not path:
             return
         try:
-            self.view.set_frame(self._frame(path), fit=True)
+            self.view.set_frame(self._frame(it, path), fit=True)
         except Exception as e:  # noqa: BLE001
             self.sel_info.setText(f"Cannot read the video: {e}")
             return
@@ -374,7 +447,7 @@ class BatchPage(Page):
             return
         pc = self.project.points[i].cam(cam)
         if pc.type == "marker":
-            dxy, d, score = fit_disc(self._frame(it.videos[self.project.camera_ids.index(cam)]), xy, f.size_px[i])
+            dxy, d, score = fit_disc(self._frame(it, it.videos[self.project.camera_ids.index(cam)]), xy, f.size_px[i])
             if score >= DISC_MIN_NCC:
                 xy, f.size_px[i] = dxy, d
         f.xy[i] = xy
@@ -438,7 +511,7 @@ class BatchPage(Page):
             if os.path.isfile(path):                  # opened before: keep what was done there
                 p = Project.load(path)
             else:
-                p = item_project(self.project, it)
+                p = item_project(self.project, it, self.batch.range_of(it)[1])
                 p.name = it.label
                 p.runs = [it.run_dir] if it.status == "tracked" else []
                 p.save(path)
@@ -489,7 +562,8 @@ class BatchPage(Page):
         b.tracking = track
         b.track_review = self.with_review.isChecked()
         template = copy.deepcopy(p)                  # editing the project from here on does not change this batch
-        self.task = Task(lambda prog, cancel: work(template, b, prog, cancel), name="batch tracking")
+        n = self.workers.value()
+        self.task = Task(lambda prog, cancel: work(template, b, prog, cancel, n), name="batch tracking")
         self.task.progressed.connect(self._progress)
         self.task.succeeded.connect(self._done)
         self.task.failed.connect(self._failed)

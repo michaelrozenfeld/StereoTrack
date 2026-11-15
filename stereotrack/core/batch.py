@@ -30,6 +30,13 @@ quality grade from the run's diagnosis (summary.diagnose).
 Stereo videos are paired by file name with the camera tag left out
 (trial01_cam1 with trial01_cam2, left/right, L/R, or the same name in two
 folders), else in sorted order; pairs whose lengths differ go to review.
+Frames: a batch has a frame range (start, end), which a video can override.
+The points are searched on the start frame; when they are not found there
+confidently (markers still hidden, a hand in the way) a few later frames are
+tried (LATER), and tracking starts on the first frame where they are found.
+Videos are tracked one at a time in a worker thread, or several at once in
+worker processes (work(..., workers=n)); the search stays in the calling
+thread, so new videos are searched while others are tracked.
 Limits: the layout may move anywhere in the image but is not searched over
 rotation or zoom; a layout turned more than about a quarter diameter at its
 outer points, or zoomed, is marked for review.
@@ -40,10 +47,15 @@ import copy
 import csv
 import datetime as _dt
 import json
+import multiprocessing
 import os
+import queue
 import re
 import threading
+import time
 from dataclasses import dataclass, field
+
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 
 import cv2
 import numpy as np
@@ -58,6 +70,7 @@ LAYOUT_TOL = 0.25        # tolerance on each point's place in the layout, fracti
 BATCH_FILE = "batch.json"
 BATCH_VERSION = 1
 QUALITY = ("ok", "info", "warning", "problem")
+LATER = (0.05, 0.1, 0.2, 0.4)   # later frames searched, as fractions of the frame range, when the start frame fails
 
 
 @dataclass
@@ -111,6 +124,9 @@ class BatchItem:
     tracked_pct: float = float("nan")
     quality: str = ""                                 # once tracked: ok | info | warning | problem (worst advice)
     quality_note: str = ""                            # the advice titles, "; "-joined
+    start: int | None = None                          # own frame range (end None = to the end); start None = the batch's
+    end: int | None = None
+    frame: int = 0                                    # the frame the points were found on: tracking starts there
 
     @property
     def label(self) -> str:
@@ -120,14 +136,16 @@ class BatchItem:
         return {"videos": list(self.videos), "status": self.status, "message": self.message,
                 "found": {str(c): f.to_dict() for c, f in self.found.items()},
                 "run_dir": os.path.relpath(self.run_dir, folder) if self.run_dir else "", "tracked_pct": self.tracked_pct,
-                "quality": self.quality, "quality_note": self.quality_note}
+                "quality": self.quality, "quality_note": self.quality_note, "start": self.start, "end": self.end,
+                "frame": self.frame}
 
     @classmethod
     def from_dict(cls, d, folder: str) -> "BatchItem":
         it = cls(list(d["videos"]), d.get("status", "pending"), d.get("message", ""),
                  {int(c): Found.from_dict(f) for c, f in (d.get("found") or {}).items()},
                  os.path.normpath(os.path.join(folder, d["run_dir"])) if d.get("run_dir") else "",
-                 float(d.get("tracked_pct", float("nan"))), d.get("quality", ""), d.get("quality_note", ""))
+                 float(d.get("tracked_pct", float("nan"))), d.get("quality", ""), d.get("quality_note", ""),
+                 d.get("start"), d.get("end"), int(d.get("frame", 0)))
         if it.status == "tracking":                   # interrupted (closed or crashed): track it again
             it.status, it.message = "found", "tracking was interrupted: will be tracked again"
         return it
@@ -143,6 +161,7 @@ class Batch:
         self.point_names = list(point_names)
         self.items: list[BatchItem] = items or []
         self.track_review = track_review
+        self.start, self.end = 0, None                # frame range of every video without its own
         self.tracking = False                         # not saved: the worker tracks found videos while on
         self._lock = threading.Lock()
 
@@ -159,7 +178,7 @@ class Batch:
         with self._lock:
             os.makedirs(self.folder, exist_ok=True)
             d = {"format": "StereoTrack batch", "version": BATCH_VERSION, "point_names": self.point_names,
-                 "track_review": self.track_review, "items": [it.to_dict(self.folder) for it in list(self.items)]}
+                 "track_review": self.track_review, "start": self.start, "end": self.end, "items": [it.to_dict(self.folder) for it in list(self.items)]}
             path = os.path.join(self.folder, BATCH_FILE)
             with open(path + ".tmp", "w", encoding="utf-8") as fh:
                 json.dump(d, fh, indent=1)
@@ -173,8 +192,30 @@ class Batch:
             raise ValueError(f"{folder} does not hold a StereoTrack batch.")
         if int(d.get("version", 1)) > BATCH_VERSION:
             raise ValueError("This batch was saved by a newer StereoTrack.")
-        return cls(folder, d.get("point_names", []), [BatchItem.from_dict(x, folder) for x in d.get("items", [])],
-                   bool(d.get("track_review", False)))
+        b = cls(folder, d.get("point_names", []), [BatchItem.from_dict(x, folder) for x in d.get("items", [])],
+                bool(d.get("track_review", False)))
+        b.start, b.end = int(d.get("start", 0) or 0), d.get("end")
+        return b
+
+    def range_of(self, it: BatchItem) -> tuple[int, int | None]:
+        """The video's frame range: its own when it.start is set (end None = to its end), else the batch's."""
+        return (self.start, self.end) if it.start is None else (it.start, it.end)
+
+    def set_range(self, it: BatchItem | None, start: int | None, end: int | None) -> int:
+        """Set the batch's frame range (it None) or one video's (None = the
+        batch's). Videos whose start frame changes are searched again (not
+        those tracked already). Returns how many."""
+        before = [self.range_of(x)[0] for x in self.items]
+        if it is None:
+            self.start, self.end = int(start or 0), end
+        else:
+            it.start, it.end = start, end
+        n = 0
+        for x, s0 in zip(self.items, before):
+            if self.range_of(x)[0] != s0 and x.status in ("found", "review"):
+                x.status, x.message, x.found = "pending", "the start frame changed: will be searched again", {}
+                n += 1
+        return n
 
     def sync_points(self, names: list[str]) -> int:
         """The project's points changed since the points were found: search
@@ -370,25 +411,43 @@ def stereo_problems(found: dict[int, Found], names, cal, threshold_px: float) ->
     return [f"{n}: the cameras disagree (epipolar distance {v:.1f} px)" for n, v in zip(names, d) if v > threshold_px]
 
 
-def locate(project, item: BatchItem, refs: list[Reference]) -> BatchItem:
-    """Find the points on the first frame of the item's video(s)."""
-    item.found, problems = {}, []
+def _search(project, item: BatchItem, refs: list[Reference], k: int):
+    found, problems = {}, []
     for ref, video in zip(refs, item.videos):
-        try:
-            f = find_points(first_frame(video), ref)
-        except Exception as e:  # noqa: BLE001  (unreadable video)
-            item.status, item.message = "failed", f"Camera {ref.camera}: {e}"
-            return item
-        item.found[ref.camera] = f
+        f = find_points(first_frame(video, k), ref)
+        found[ref.camera] = f
         problems += [f"Camera {ref.camera}: {p}" for p in f.problems]
-    if len(item.videos) == 2:
-        n = [count_frames(v) for v in item.videos]
-        if abs(n[0] - n[1]) > max(2, 0.01 * max(n)):
-            problems.append(f"the two videos differ in length ({n[0]} and {n[1]} frames): check the pairing")
     if project.stereo:
-        problems += stereo_problems(item.found, refs[0].names, project.calibration, project.run_settings.epiThresholdPx)
+        problems += stereo_problems(found, refs[0].names, project.calibration, project.run_settings.epiThresholdPx)
+    return found, problems
+
+
+def locate(project, item: BatchItem, refs: list[Reference], start: int = 0, end: int | None = None) -> BatchItem:
+    """Find the points on frame start of the item's video(s), else on the
+    first of a few later frames (LATER) where they are found confidently."""
+    try:
+        found, problems = _search(project, item, refs, start)
+    except Exception as e:  # noqa: BLE001  (unreadable video, start beyond its end)
+        item.status, item.message = "failed", str(e)
+        return item
+    k = start
+    n = [count_frames(v) for v in item.videos] if problems or len(item.videos) == 2 else []
+    if problems:
+        last = min(n) - 1 if end is None else min(end, min(n) - 1)
+        for k2 in sorted({start + int(round(f * (last - start))) for f in LATER} - {start}):
+            try:
+                f2, p2 = _search(project, item, refs, k2)
+            except Exception:  # noqa: BLE001
+                break
+            if not p2:
+                found, problems, k = f2, p2, k2
+                break
+    item.found, item.frame = found, k
+    if len(n) == 2 and abs(n[0] - n[1]) > max(2, 0.01 * max(n)):
+        problems.append(f"the two videos differ in length ({n[0]} and {n[1]} frames): check the pairing")
     item.status = "review" if problems else "found"
-    item.message = "; ".join(problems) if problems else "all points found"
+    item.message = ("; ".join(problems) if problems else
+                    "all points found" if k == start else f"all points found on frame {k} (not on frame {start})")
     return item
 
 
@@ -398,13 +457,16 @@ def set_points(project, cam: int, xy) -> None:
         p.cam(cam).xy = [float(v[0]), float(v[1])]
 
 
-def item_project(project, item: BatchItem):
+def item_project(project, item: BatchItem, end: int | None = None):
     """A copy of the project for one batch video: its video(s), the found
-    points, the whole video, no runs of its own."""
+    points, tracked from the frame they were found on to end (None = the
+    end of the video), no runs of its own."""
+    if end is not None and end <= item.frame:
+        raise ValueError(f"the end frame {end} is not after the frame the points were found on ({item.frame})")
     p = copy.deepcopy(project)
     p.runs = []
-    p.start_frame, p.end_frame = 0, None
-    p.run_settings.frameRange = None                  # the template project's last range must not carry over
+    p.start_frame, p.end_frame = item.frame, end
+    p.run_settings.frameRange = p.frame_range()       # never the template project's last range
     for ref_cam, video in zip(p.camera_ids, item.videos):
         p.set_video(ref_cam, video)
         f = item.found[ref_cam]
@@ -458,65 +520,148 @@ def _run_dir(batch: Batch, it: BatchItem) -> str:
     return d
 
 
-def work(project, batch: Batch, progress=None, cancel: threading.Event | None = None) -> Batch:
-    """Run the batch's queue until nothing is left to do (see next_item).
+_JOB_Q = _JOB_EV = None                               # a worker process's progress queue and cancel event
+
+
+def _job_init(q, ev):
+    global _JOB_Q, _JOB_EV
+    _JOB_Q, _JOB_EV = q, ev
+
+
+def _track_job(p, run_dir: str, key: int, q=None, ev=None):
+    """Track one batch video (in a worker thread, or process: then q and ev
+    come from _job_init). Returns (tracked %, quality, quality note)."""
+    from .pipeline import run_tracking
+    from .summary import diagnose
+    q = _JOB_Q if q is None else q
+    ev = _JOB_EV if ev is None else ev
+    last = [0.0]
+
+    def prog(f, m):
+        if time.monotonic() - last[0] > 0.2:
+            last[0] = time.monotonic()
+            q.put((key, f, m))
+    R = run_tracking(p.jobs(), copy.deepcopy(p.run_settings), run_dir, p.calibration if p.stereo else None,
+                     p.output_frame, prog, ev, scale=p.scale_calibration if p.single_camera else None)
+    rates = [100 * np.mean(np.isfinite(c.X[c.flag[:, 0] != 8])) for c in R.cams]
+    adv = diagnose(R)
+    return (float(np.min(rates)) if rates else float("nan"), max((a.level for a in adv), key=QUALITY.index),
+            "; ".join(a.title for a in adv if a.level != "ok"))
+
+
+def _pool(workers: int):
+    if workers <= 1:
+        return ThreadPoolExecutor(1), queue.Queue(), threading.Event()
+    ctx = multiprocessing.get_context("spawn")
+    q, ev = ctx.Queue(), ctx.Event()
+    return ProcessPoolExecutor(workers, mp_context=ctx, initializer=_job_init, initargs=(q, ev)), q, ev
+
+
+def default_workers() -> int:
+    """Videos tracked at once by default: a quarter of the logical cores, 1 to 4."""
+    return max(1, min(4, (os.cpu_count() or 4) // 4))
+
+
+def work(project, batch: Batch, progress=None, cancel: threading.Event | None = None, workers: int = 1) -> Batch:
+    """Run the batch's queue until nothing is left to do (see next_item),
+    tracking up to `workers` videos at once (more than 1: in processes).
     project is the template, not modified; the GUI passes a copy taken when
     the batch starts, so editing the project meanwhile does not change it.
     Saves the batch and batch_summary.csv after every video."""
-    from .pipeline import Cancelled, run_tracking
-    from .summary import diagnose
+    from .pipeline import Cancelled
     progress = progress or (lambda f, m: None)
     cancel = cancel or threading.Event()
     refs = None
     names = project.point_names
-    while True:
-        if cancel.is_set():
-            raise Cancelled()
-        it = batch.next_item()
-        if it is None:
-            break
-        n = max(len(batch.items), 1)
-        done = sum(x.status in ("tracked", "failed") or (x.status == "review" and not batch.track_review)
+    pool = q = ev = None
+    running: dict = {}                                # future -> item
+    frac: dict[int, tuple[float, str]] = {}          # id(item) -> its tracking progress
+
+    def settled():
+        return sum(x.status in ("tracked", "failed") or (x.status == "review" and not batch.track_review)
                    or (x.status == "found" and not batch.tracking) for x in batch.items)
-        if it.status == "pending":
-            refs = refs or references(project)
-            progress(done / n, f"{it.label}: finding the points")
-            locate(project, it, refs)
-            batch.save()
-            write_summary(batch.summary_path, batch.items, names)
-            continue
-        p = item_project(project, it)
-        it.run_dir = _run_dir(batch, it)
-        it.status, it.message = "tracking", "tracking…"
-        batch.save()
-        sub = lambda f, m, it=it, k=done: progress((k + f) / n, f"{it.label} ({k + 1}/{n}): {m}")  # noqa: E731
+
+    def collect(fu, it):
         try:
-            R = run_tracking(p.jobs(), copy.deepcopy(p.run_settings), it.run_dir, p.calibration if p.stereo else None,
-                             p.output_frame, sub, cancel, scale=p.scale_calibration if p.single_camera else None)
+            it.tracked_pct, it.quality, it.quality_note = fu.result()
+            s0 = batch.range_of(it)[0]
+            it.status, it.message = "tracked", ("tracked" if it.frame == s0 else
+                                                f"tracked from frame {it.frame} (points not found on frame {s0})")
         except Cancelled:
             it.status, it.message = "found", "stopped while tracking: will be tracked again"
-            batch.save()
-            raise
         except Exception as e:  # noqa: BLE001  (one bad video must not stop the batch)
             it.status, it.message = "failed", f"{type(e).__name__}: {e}"
-        else:
-            rates = [100 * np.mean(np.isfinite(c.X[c.flag[:, 0] != 8])) for c in R.cams]
-            it.tracked_pct = float(np.min(rates)) if rates else float("nan")
-            it.status, it.message = "tracked", "tracked"
-            adv = diagnose(R)
-            it.quality = max((a.level for a in adv), key=QUALITY.index)
-            it.quality_note = "; ".join(a.title for a in adv if a.level != "ok")
+        frac.pop(id(it), None)
         batch.save()
         write_summary(batch.summary_path, batch.items, names)
+
+    try:
+        while True:
+            if cancel.is_set():
+                raise Cancelled()
+            n = max(len(batch.items), 1)
+            it = batch.next_item()
+            if it is not None and it.status == "pending":
+                refs = refs or references(project)
+                progress(settled() / n, f"{it.label}: finding the points")
+                locate(project, it, refs, *batch.range_of(it))
+                batch.save()
+                write_summary(batch.summary_path, batch.items, names)
+                continue
+            if it is not None and len(running) < workers:
+                if pool is None:
+                    pool, q, ev = _pool(workers)
+                it.run_dir = _run_dir(batch, it)
+                it.status, it.message = "tracking", "tracking…"
+                batch.save()
+                try:
+                    p = item_project(project, it, batch.range_of(it)[1])
+                    running[pool.submit(_track_job, p, it.run_dir, id(it), *((q, ev) if workers <= 1 else ()))] = it
+                except Exception as e:  # noqa: BLE001
+                    it.status, it.message = "failed", f"{type(e).__name__}: {e}"
+                    batch.save()
+                continue
+            if not running:
+                break
+            done, _ = wait(running, timeout=0.25, return_when=FIRST_COMPLETED)
+            while True:
+                try:
+                    key, f, m = q.get_nowait()
+                except queue.Empty:
+                    break
+                frac[key] = (f, m)
+            k = settled()
+            busy = list(running.values())
+            f = (k + sum(frac.get(id(x), (0.0, ""))[0] for x in busy)) / n
+            if len(busy) == 1:
+                progress(f, f"{busy[0].label} ({k + 1}/{n}): {frac.get(id(busy[0]), (0, 'starting…'))[1]}")
+            else:
+                progress(f, f"Tracking {len(busy)} videos at once: "
+                         + " · ".join(f"{x.label} {100 * frac.get(id(x), (0.0, ''))[0]:.0f} %" for x in busy))
+            for fu in done:
+                collect(fu, running.pop(fu))
+    except BaseException:
+        if running:                                   # stop the others, keep what finished meanwhile
+            ev.set()
+            for fu, it in running.items():
+                try:
+                    fu.exception()
+                except BaseException:  # noqa: BLE001
+                    pass
+                collect(fu, it)
+        raise
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
     progress(1.0, "Batch done")
     return batch
 
 
 def run_batch(project, items: list[BatchItem], out_dir: str, progress=None, cancel: threading.Event | None = None,
-              track_review: bool = False) -> list[BatchItem]:
+              track_review: bool = False, workers: int = 1) -> list[BatchItem]:
     """Find and track every item into the batch folder out_dir (the CLI's
     batch). Items marked for review are skipped unless track_review."""
     b = Batch(out_dir, project.point_names, items, track_review)
     b.tracking = True
-    work(project, b, progress, cancel)
+    work(project, b, progress, cancel, workers)
     return items

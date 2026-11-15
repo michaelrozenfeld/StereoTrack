@@ -67,7 +67,7 @@ def cmd_batch(a):
         items = [BatchItem([v]) for v in cam1]
     os.makedirs(p.runs_dir, exist_ok=True)
     out = batch_dir(p)
-    run_batch(p, items, out, _progress, track_review=a.track_review)
+    run_batch(p, items, out, _progress, track_review=a.track_review, workers=a.workers)
     print(f"\nBatch folder: {out}")
     for it in items:
         print(f"  {it.status:<8} {it.label}: {it.message}"
@@ -135,6 +135,7 @@ def main(argv=None):
     b.add_argument("--cam2", nargs="+", help="Camera 2 videos, paired with Camera 1's in sorted order")
     b.add_argument("--track-review", action="store_true", help="also track videos whose points were not found confidently")
     b.add_argument("--no-videos", action="store_true")
+    b.add_argument("--workers", type=int, default=1, help="videos tracked at once, each in its own process")
     b.set_defaults(fn=cmd_batch)
     i = sub.add_parser("import-matlab", help="make a project from TMConfig_CamN.mat or TMResults.mat")
     i.add_argument("files", nargs="+")

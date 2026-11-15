@@ -136,6 +136,36 @@ def test_batch_is_saved_and_continued(batch_setup):
     assert b2.items[-1].status == "pending" and b2.items[0].status == "tracked"
 
 
+def test_frames_and_parallel(batch_setup, tmp_path):
+    """A start frame where the markers are hidden: they are found on a later
+    frame and tracked from there to the end frame; two videos tracked at
+    once in worker processes give the same result as one at a time."""
+    p, vids, origins = batch_setup
+    late = str(tmp_path / "late.mp4")
+    from stereotrack.core.overlays import VideoWriter
+    with VideoWriter(late, 30.0, (320, 240), quality="h264") as vw:
+        for k in range(N):
+            vw.write(_render(origins[2], k, markers=k >= 4, seed=k))      # markers appear on frame 4
+    b = Batch(str(tmp_path / "B"), p.point_names, [BatchItem([late]), BatchItem([vids[1]]), BatchItem([vids[3]])])
+    b.set_range(None, 2, 25)
+    b.set_range(b.items[2], 0, None)                     # its own range: the whole video
+    b.tracking = True
+    work(p, b, workers=2)
+    assert [it.status for it in b.items] == ["tracked"] * 3, [it.message for it in b.items]
+    assert b.items[0].frame == 4 and "frame 4" in b.items[0].message      # 2 + round(0.1 * 23): the first try found them
+    assert b.items[1].frame == 2 and b.items[2].frame == 0
+    for it, o, first, last in ((b.items[0], origins[2], 4, 25), (b.items[1], origins[1], 2, 25),
+                               (b.items[2], origins[3], 0, N - 1)):
+        c = RunResults.load(it.run_dir).cams[0]
+        ok = np.flatnonzero(np.isfinite(c.X[:, 0]))
+        assert (ok[0], ok[-1]) == (first, last), it.label
+        truth = o + LAYOUT[None] + np.arange(c.n_frames)[:, None, None] * VEL
+        assert np.nanmax(np.hypot(c.X - truth[..., 0], c.Y - truth[..., 1])) < 0.3
+    b2 = Batch.load(b.folder)
+    assert (b2.start, b2.end, b2.items[2].start, b2.items[0].frame) == (2, 25, 0, 4)
+    assert b2.set_range(None, 3, 25) == 0                # tracked videos are not searched again
+
+
 def test_pairing_by_name(batch_setup, tmp_path):
     """Two cameras: videos pair by name without the camera tag, in any order;
     names that say nothing pair in sorted order; a pair can be changed; pairs
@@ -182,6 +212,9 @@ def test_batch_page(batch_setup, qtbot, tmp_path):
     assert w._current is page
     page.batch.items = [BatchItem([vids[1]]), BatchItem([vids[4]])]
     page._save()
+    page.end_box.setValue(20)
+    page.workers.setValue(2)                                 # tracked in two worker processes
+    assert page.batch.end == 20 and Batch.load(page.batch.folder).end == 20
     page._refresh()
     page.find()
     qtbot.waitUntil(lambda: page.task is None, timeout=60000)
@@ -208,6 +241,8 @@ def test_batch_page(batch_setup, qtbot, tmp_path):
     assert [it.status for it in page.items] == ["tracked", "tracked"]
     assert all(it.run_dir in w.project.runs for it in page.items)
     assert page.items[0].quality == "ok" and page.table.item(0, 2).text() == "good"
+    c = RunResults.load(page.items[0].run_dir).cams[0]
+    assert np.flatnonzero(np.isfinite(c.X[:, 0]))[-1] == 20     # the batch's end frame
     page.open_result(0)                                      # double-click: the video's run in Results
     assert w._current is w.pages["results"] and w.results.run_dir == page.items[0].run_dir
     w.show_page("batch")
