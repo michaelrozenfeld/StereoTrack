@@ -5,8 +5,8 @@ import os
 import numpy as np
 import pytest
 
-from stereotrack.core.batch import (Batch, BatchItem, batch_dir, find_points, first_frame, list_batches, references,
-                                   run_batch, work)
+from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, find_points, first_frame, list_batches,
+                                   locate, references, repair, run_batch, work)
 from stereotrack.core.overlays import VideoWriter
 from stereotrack.core.project import PointCam, Project
 from stereotrack.core.results import RunResults
@@ -30,9 +30,9 @@ def _render(origin, k, h=240, w=320, markers=True, seed=0):
     return np.dstack([g, g, g])
 
 
-def _video(path, origin, markers=True):
+def _video(path, origin, markers=True, n=N):
     with VideoWriter(path, 30.0, (320, 240), quality="h264") as vw:
-        for k in range(N):
+        for k in range(n):
             vw.write(_render(origin, k, markers=markers, seed=k))
     return path
 
@@ -127,11 +127,39 @@ def test_batch_is_saved_and_continued(batch_setup):
     assert [os.path.basename(it.run_dir) for it in b2.items] == ["trial1", "trial2", "empty"]
     c = RunResults.load(b2.items[0].run_dir).cams[0]
     assert np.isfinite(c.X[-1]).all() and c.n_frames == N
-    assert Batch.load(b.folder).items[0].run_dir == b2.items[0].run_dir
+    assert b2.items[0].quality == "ok" and b2.items[0].quality_note == ""
+    b3 = Batch.load(b.folder)
+    assert b3.items[0].run_dir == b2.items[0].run_dir and b3.items[0].quality == "ok"
     # the project's points changed: videos not tracked yet are searched again, tracked ones stay
     b2.items.append(BatchItem([vids[3]], "found", found=dict(b2.items[0].found)))
     assert b2.sync_points(p.point_names + ["extra"]) == 1
     assert b2.items[-1].status == "pending" and b2.items[0].status == "tracked"
+
+
+def test_pairing_by_name(batch_setup, tmp_path):
+    """Two cameras: videos pair by name without the camera tag, in any order;
+    names that say nothing pair in sorted order; a pair can be changed; pairs
+    of different lengths go to review."""
+    b = Batch("", ["a"])
+    add_videos(b, 1, ["x/Trial02_cam2.mp4", "x/trial01_cam2.mp4"], 2)       # Camera 2 first
+    add_videos(b, 0, ["x/trial01_cam1.mp4", "x/trial03_cam1.mp4", "x/Trial02_cam1.mp4"], 2)
+    assert [[os.path.basename(v) for v in it.videos] for it in b.items] == [
+        ["Trial02_cam1.mp4", "Trial02_cam2.mp4"], ["trial01_cam1.mp4", "trial01_cam2.mp4"], ["trial03_cam1.mp4", ""]]
+    b2 = Batch("", ["a"])
+    add_videos(b2, 0, ["L/b.mp4", "L/a.mp4"], 2)
+    add_videos(b2, 1, ["R/2.mp4", "R/1.mp4"], 2)                             # no name in common: sorted order
+    assert [it.videos for it in b2.items] == [["L/a.mp4", "R/1.mp4"], ["L/b.mp4", "R/2.mp4"]]
+    b2.items[1].status = "found"
+    repair(b2, b2.items[0], 1, "R/2.mp4")
+    assert [it.videos[1] for it in b2.items] == ["R/2.mp4", "R/1.mp4"]
+    assert [it.status for it in b2.items] == ["pending", "pending"]
+    b2.items[1].status = "tracked"
+    with pytest.raises(ValueError):
+        repair(b2, b2.items[0], 1, "R/1.mp4")
+    p, vids, origins = batch_setup
+    short = _video(str(tmp_path / "short.mp4"), origins[1], n=N // 2)
+    it = locate(p, BatchItem([vids[1], short]), references(p))
+    assert it.status == "review" and "differ in length" in it.message
 
 
 def test_batch_page(batch_setup, qtbot, tmp_path):
@@ -160,8 +188,17 @@ def test_batch_page(batch_setup, qtbot, tmp_path):
     assert [it.status for it in page.items] == ["found", "review"]
     assert w.step_buttons["batch"].state == "warn"
     page.table.selectRow(1)                                  # the empty video: place the points by hand
-    for xy in origins[0] + LAYOUT + [5, 5]:
+    f = page.items[1].found[1]
+    f.xy[:] = np.nan
+    page.pt_box.setCurrentIndex(0)
+    for xy in origins[0] + LAYOUT + [5, 5]:                  # each click places the next point
         page.click(*xy)
+    np.testing.assert_allclose(f.xy, origins[0] + LAYOUT + 5)
+    page.click(*f.xy[0])                                     # a click on a point picks it ...
+    assert page.pt_box.currentIndex() == 0
+    np.testing.assert_allclose(f.xy[0], origins[0] + 5)
+    page.click(*(f.xy[0] + [-3, 0]))                         # ... and the next click moves it
+    np.testing.assert_allclose(f.xy[0], origins[0] + [2, 5])
     assert page.items[1].status == "review"
     page.accept_points()
     assert page.items[1].status == "found"
@@ -170,9 +207,18 @@ def test_batch_page(batch_setup, qtbot, tmp_path):
     qtbot.waitUntil(lambda: page.task is None, timeout=120000)
     assert [it.status for it in page.items] == ["tracked", "tracked"]
     assert all(it.run_dir in w.project.runs for it in page.items)
+    assert page.items[0].quality == "ok" and page.table.item(0, 2).text() == "good"
+    page.open_result(0)                                      # double-click: the video's run in Results
+    assert w._current is w.pages["results"] and w.results.run_dir == page.items[0].run_dir
+    w.show_page("batch")
     folder = page.batch.folder
     w.set_project(Project.load(p.path), "batch")             # reopened: the saved batch and its runs come back
     assert page.batch.folder == folder and [it.status for it in page.items] == ["tracked", "tracked"]
     assert all(it.run_dir in w.project.runs for it in page.items)
-    assert w.step_buttons["batch"].state == "done"
+    assert page.items[1].quality == "problem" and w.step_buttons["batch"].state == "warn"   # no markers: poor
+    page.table.selectRow(0)                                  # one video as a project of its own
+    page.open_as_project()
+    q = w.project
+    assert q.path == os.path.join(folder, "trial1.stproj") and q.runs == [page.items[0].run_dir]
+    assert q.cameras[0].video == vids[1] and w._current is w.pages["results"]
     w.project.dirty = False

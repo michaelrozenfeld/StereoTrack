@@ -27,11 +27,15 @@ MATLAB parameter is available under *Advanced* with the MATLAB default.
 anywhere in the image, as their layout (all templates matched together, so identical markers keep their identities),
 snapped to the marker centres, checked (layout NCC and margin, every point's NCC, no collisions, epipolar distance with a
 calibration) and tracked with the project's settings into `runs/Batch_<date>/`, with a `batch_summary.csv`. Videos that
-fail a check are marked *needs review*: click the points on the Batch page and accept, or remove them. The batch is
-saved in its folder (`batch.json`) after every change and runs in the background, so the other steps stay usable while it
-works; reopening the project brings it back, and *Track all* continues where it stopped. A video accepted while the batch
-runs joins the queue, and tracked videos appear under Results as they finish. The layout is searched over position only,
-not rotation or zoom.
+fail a check are marked *needs review*: on the Batch page click a point to pick it and click where it belongs, then
+accept, or remove the video. The points are searched as soon as videos are added; *Start tracking* tracks the found ones.
+Two cameras' videos are paired by file name with the camera tag left out (`trial01_cam1` / `trial01_cam2`, L/R,
+left/right, or the same name in two folders), else in sorted order; a pairing can be changed on the page, and pairs of
+different lengths go to review. Each tracked video gets a quality grade from the run's diagnosis; double-click it to
+open it in Results, or *Open as project* to work on it alone. The batch is saved in its folder (`batch.json`) after
+every change and runs in the background, so the other steps stay usable while it works; reopening the project brings it
+back, and *Start tracking* continues where it stopped. A video accepted while the batch runs joins the queue, and
+tracked videos appear under Results as they finish. The layout is searched over position only, not rotation or zoom.
 
 **Rotating markers** (*Preview & tune → Advanced*, both off by default = MATLAB): *Template shape: Circle* compares only
 the pixels inside the template's inscribed circle; *Rotation search step* also tries the original template turned a few

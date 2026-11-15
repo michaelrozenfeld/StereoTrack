@@ -25,7 +25,11 @@ was found, corrections and status, saved after every change, so a batch can
 be closed and continued), batch_summary.csv and one run folder per video.
 The work is a queue (work()): videos still to search are searched first,
 then, while batch.tracking is on, found videos are tracked one by one; a
-video accepted after review simply joins the queue.
+video accepted after review simply joins the queue. A tracked video gets a
+quality grade from the run's diagnosis (summary.diagnose).
+Stereo videos are paired by file name with the camera tag left out
+(trial01_cam1 with trial01_cam2, left/right, L/R, or the same name in two
+folders), else in sorted order; pairs whose lengths differ go to review.
 Limits: the layout may move anywhere in the image but is not searched over
 rotation or zoom; a layout turned more than about a quarter diameter at its
 outer points, or zoomed, is marked for review.
@@ -37,6 +41,7 @@ import csv
 import datetime as _dt
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 
@@ -47,11 +52,12 @@ from scipy import ndimage
 from .discfit import DISC_MIN_NCC, fit_disc
 from .ncc import match_template
 from .tracker import make_templates
-from .video import iter_frames
+from .video import count_frames, iter_frames
 
 LAYOUT_TOL = 0.25        # tolerance on each point's place in the layout, fraction of its diameter
 BATCH_FILE = "batch.json"
 BATCH_VERSION = 1
+QUALITY = ("ok", "info", "warning", "problem")
 
 
 @dataclass
@@ -103,6 +109,8 @@ class BatchItem:
     found: dict[int, Found] = field(default_factory=dict)
     run_dir: str = ""
     tracked_pct: float = float("nan")
+    quality: str = ""                                 # once tracked: ok | info | warning | problem (worst advice)
+    quality_note: str = ""                            # the advice titles, "; "-joined
 
     @property
     def label(self) -> str:
@@ -111,14 +119,15 @@ class BatchItem:
     def to_dict(self, folder: str) -> dict:
         return {"videos": list(self.videos), "status": self.status, "message": self.message,
                 "found": {str(c): f.to_dict() for c, f in self.found.items()},
-                "run_dir": os.path.relpath(self.run_dir, folder) if self.run_dir else "", "tracked_pct": self.tracked_pct}
+                "run_dir": os.path.relpath(self.run_dir, folder) if self.run_dir else "", "tracked_pct": self.tracked_pct,
+                "quality": self.quality, "quality_note": self.quality_note}
 
     @classmethod
     def from_dict(cls, d, folder: str) -> "BatchItem":
         it = cls(list(d["videos"]), d.get("status", "pending"), d.get("message", ""),
                  {int(c): Found.from_dict(f) for c, f in (d.get("found") or {}).items()},
                  os.path.normpath(os.path.join(folder, d["run_dir"])) if d.get("run_dir") else "",
-                 float(d.get("tracked_pct", float("nan"))))
+                 float(d.get("tracked_pct", float("nan"))), d.get("quality", ""), d.get("quality_note", ""))
         if it.status == "tracking":                   # interrupted (closed or crashed): track it again
             it.status, it.message = "found", "tracking was interrupted: will be tracked again"
         return it
@@ -204,6 +213,62 @@ def list_batches(project) -> list[str]:
     if not project.path or not os.path.isdir(d):
         return []
     return sorted(os.path.join(d, n) for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, BATCH_FILE)))
+
+
+_CAM_TAG = re.compile(r"(?<![a-z0-9])(cam(?:era)?[ _-]?\d+|c\d|left|right|l|r)(?![a-z0-9])")
+
+
+def pair_key(path: str) -> str:
+    """The file name without its camera tag: trial01_cam2.mp4 -> trial01."""
+    s = _CAM_TAG.sub("", os.path.splitext(os.path.basename(path))[0].lower())
+    return re.sub(r"[ _.\-]+", "_", s).strip("_")
+
+
+def add_videos(batch: "Batch", slot: int, files: list[str], n_cams: int) -> None:
+    """Add one camera's videos (slot = its index in the project's cameras).
+    With two cameras each is paired by pair_key with an item missing that
+    camera; when no name matches at all (names say nothing about the
+    pairing), they fill those items in sorted order."""
+    files = sorted(files)
+    if n_cams == 1:
+        batch.items += [BatchItem([f]) for f in files]
+        return
+    open_ = [it for it in batch.items if not it.videos[slot]]
+    by_key: dict[str, BatchItem] = {}
+    for it in open_:
+        by_key.setdefault(pair_key(next(v for v in it.videos if v)), it)
+    left = []
+    for f in files:
+        it = by_key.pop(pair_key(f), None)
+        if it is None:
+            left.append(f)
+        else:
+            it.videos[slot] = f
+            open_.remove(it)
+    if len(left) < len(files):
+        open_ = []                                    # some names matched: the rest have no partner yet
+    for f in left:
+        if open_:
+            open_.pop(0).videos[slot] = f
+        else:
+            v = [""] * n_cams
+            v[slot] = f
+            batch.items.append(BatchItem(v))
+
+
+def repair(batch: "Batch", item: BatchItem, slot: int, video: str) -> None:
+    """Pair item with another video of camera slot: swapped with the item
+    that holds it, and both are searched again."""
+    other = next((x for x in batch.items if x is not item and x.videos[slot] == video), None)
+    for x in (item, other):
+        if x is not None and x.status in ("tracking", "tracked"):
+            raise ValueError(f"{x.label} is already tracked: remove it first to pair it again.")
+    if other is not None:
+        other.videos[slot] = item.videos[slot]
+    item.videos[slot] = video
+    for x in (item, other):
+        if x is not None:
+            x.status, x.message, x.found = "pending", "paired again: will be searched again", {}
 
 
 def first_frame(path: str, k: int = 0) -> np.ndarray:
@@ -316,6 +381,10 @@ def locate(project, item: BatchItem, refs: list[Reference]) -> BatchItem:
             return item
         item.found[ref.camera] = f
         problems += [f"Camera {ref.camera}: {p}" for p in f.problems]
+    if len(item.videos) == 2:
+        n = [count_frames(v) for v in item.videos]
+        if abs(n[0] - n[1]) > max(2, 0.01 * max(n)):
+            problems.append(f"the two videos differ in length ({n[0]} and {n[1]} frames): check the pairing")
     if project.stereo:
         problems += stereo_problems(item.found, refs[0].names, project.calibration, project.run_settings.epiThresholdPx)
     item.status = "review" if problems else "found"
@@ -351,12 +420,12 @@ def write_summary(path: str, items: list[BatchItem], names: list[str]):
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         cams = sorted({c for it in items for c in it.found})
-        head = ["video", "status", "message", "tracked_pct", "run_folder"]
+        head = ["video", "status", "message", "tracked_pct", "quality", "quality_note", "run_folder"]
         for c in cams:
             head += [f"cam{c}_layout_ncc", f"cam{c}_margin"] + [f"cam{c}_{n}_{a}" for n in names for a in ("x", "y", "ncc")]
         w.writerow(head)
         for it in items:
-            row = [";".join(it.videos), it.status, it.message, f"{it.tracked_pct:.1f}", it.run_dir]
+            row = [";".join(it.videos), it.status, it.message, f"{it.tracked_pct:.1f}", it.quality, it.quality_note, it.run_dir]
             for c in cams:
                 f = it.found.get(c)
                 if f is None:
@@ -395,6 +464,7 @@ def work(project, batch: Batch, progress=None, cancel: threading.Event | None = 
     the batch starts, so editing the project meanwhile does not change it.
     Saves the batch and batch_summary.csv after every video."""
     from .pipeline import Cancelled, run_tracking
+    from .summary import diagnose
     progress = progress or (lambda f, m: None)
     cancel = cancel or threading.Event()
     refs = None
@@ -433,6 +503,9 @@ def work(project, batch: Batch, progress=None, cancel: threading.Event | None = 
             rates = [100 * np.mean(np.isfinite(c.X[c.flag[:, 0] != 8])) for c in R.cams]
             it.tracked_pct = float(np.min(rates)) if rates else float("nan")
             it.status, it.message = "tracked", "tracked"
+            adv = diagnose(R)
+            it.quality = max((a.level for a in adv), key=QUALITY.index)
+            it.quality_note = "; ".join(a.title for a in adv if a.level != "ok")
         batch.save()
         write_summary(batch.summary_path, batch.items, names)
     progress(1.0, "Batch done")

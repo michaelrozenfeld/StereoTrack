@@ -421,6 +421,9 @@ class MainWindow(QMainWindow):
                 page = "results"
             else:
                 page = "tune"
+        if self._current is not None:                  # entered again even if it is the same page: new project
+            self._current.on_leave()
+            self._current = None
         self.show_page(page)
 
     def locate_videos(self, cams):

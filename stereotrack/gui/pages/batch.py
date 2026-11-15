@@ -14,7 +14,8 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
                                QProgressBar, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from stereotrack.core.batch import Batch, BatchItem, batch_dir, first_frame, list_batches, work
+from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, first_frame, item_project, list_batches,
+                                    repair, work)
 from stereotrack.core.discfit import DISC_MIN_NCC, fit_disc
 
 from .. import theme
@@ -22,6 +23,8 @@ from ..main_window import Page
 from ..widgets import ElidedLabel, PageHeader, VideoView, banner, button, label
 from ..workers import Task
 
+QUALITY = {"ok": ("good", theme.OK), "info": ("good (notes)", theme.OK), "warning": ("check", theme.WARN),
+           "problem": ("poor", theme.BAD)}
 STATUS = {"pending": ("waiting", theme.FG_DIM), "found": ("points found", theme.OK), "review": ("needs review", theme.WARN),
           "tracking": ("tracking…", theme.ACCENT), "tracked": ("tracked", theme.OK), "failed": ("failed", theme.BAD)}
 
@@ -41,10 +44,11 @@ class BatchPage(Page):
         lay.setSpacing(12)
         head = PageHeader(None, "Batch tracking", "Track many videos of the same setup with this project's points and "
                           "settings. The points placed in step 3 are the template: in each video they are found on the "
-                          "first frame (anywhere in the image, as the same layout), then tracked to the end. Videos where "
-                          "they are not found confidently are marked <b>needs review</b>: check them on the right (click "
-                          "to move a point) and accept, or remove them. The batch is saved as you go and keeps running "
-                          "while you use the other steps.")
+                          "first frame as soon as the videos are added (anywhere in the image, as the same layout). "
+                          "Videos where they are not found confidently are marked <b>needs review</b>: check them on the "
+                          "right and accept, or remove them. Start tracking tracks the rest to the end. The batch is "
+                          "saved as you go and keeps running while you use the other steps; double-click a tracked "
+                          "video to see it in Results.")
         self.batch_box = QComboBox()
         self.batch_box.setMinimumWidth(240)
         self.batch_box.setToolTip("Batches of this project (each in runs/Batch_<date>)")
@@ -70,9 +74,10 @@ class BatchPage(Page):
         lay.addLayout(top)
         split = QSplitter(Qt.Horizontal)
         lay.addWidget(split, 1)
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 5)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.cellDoubleClicked.connect(self.open_result)
         self.table.setColumnWidth(0, 300)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -85,9 +90,16 @@ class BatchPage(Page):
         self.cam_box = QComboBox()
         self.cam_box.currentIndexChanged.connect(self.show_selected)
         self.pt_box = QComboBox()
+        self.pt_box.currentIndexChanged.connect(self.show_selected)
         row.addWidget(self.cam_box)
-        row.addWidget(label("Click moves", wrap=False))
+        row.addWidget(label("Point", wrap=False))
         row.addWidget(self.pt_box)
+        self.pair_label = label("paired with", wrap=False)
+        self.pair_box = QComboBox()
+        self.pair_box.setToolTip("Pair this video with another one of the second camera (the two swap partners)")
+        self.pair_box.activated.connect(self.pair_again)
+        row.addWidget(self.pair_label)
+        row.addWidget(self.pair_box)
         row.addStretch(1)
         self.accept_btn = button("Accept these points", slot=self.accept_points,
                                  tooltip="The points shown are right (after any corrections): track this video.")
@@ -97,21 +109,26 @@ class BatchPage(Page):
         self.view.setMinimumHeight(360)
         self.view.clicked.connect(self.click)
         rl.addWidget(self.view, 1)
+        rl.addWidget(label("Click a point to pick it, then click where it belongs. Wheel = zoom · right-drag = pan.",
+                           dim=True))
         self.sel_info = label("", dim=True)
         rl.addWidget(self.sel_info)
         split.addWidget(right)
         split.setSizes([620, 680])
         bottom = QHBoxLayout()
-        self.find_btn = button("Find points", slot=self.find, tooltip="Find the points in every new video (no tracking yet).")
-        self.track_btn = button("Track all", primary=True, icon="play", slot=self.track,
-                                tooltip="Find the points where not done yet, then track every video whose points are found.")
+        self.track_btn = button("Start tracking", primary=True, icon="play", slot=self.track,
+                                tooltip="Track every video whose points are found (videos still being searched follow).")
         self.with_review = QCheckBox("Also track videos that need review")
         self.with_review.toggled.connect(self._review_toggled)
         self.cancel_btn = button("Stop", danger=True, icon="stop", slot=self.cancel)
         self.open_btn = button("Open batch folder", icon="folder", slot=self.open_folder)
-        for w in (self.find_btn, self.track_btn, self.with_review, self.cancel_btn):
+        self.project_btn = button("Open as project", slot=self.open_as_project,
+                                  tooltip="Open the selected video as a project of its own (its points and run), "
+                                          "e.g. to tune and track it again by hand. Saved next to its run.")
+        for w in (self.track_btn, self.with_review, self.cancel_btn):
             bottom.addWidget(w)
         bottom.addStretch(1)
+        bottom.addWidget(self.project_btn)
         bottom.addWidget(self.open_btn)
         lay.addLayout(bottom)
         self.bar = QProgressBar()
@@ -145,8 +162,11 @@ class BatchPage(Page):
         for c, b in zip((1, 2), self.add_btns):
             b.setText(f"Add Camera {c} videos…" if two else "Add videos…")
             b.setVisible(c in p.camera_ids)
-        self.pair_note.setText("Camera 1 and Camera 2 videos are paired in sorted file-name order." if two else "")
-        self.table.setHorizontalHeaderLabels(["Video" + ("s (Camera 1 · Camera 2)" if two else ""), "Status",
+        self.pair_note.setText("Paired by file name (camera tags like cam1/cam2 or L/R left out), else in sorted order."
+                               if two else "")
+        self.pair_label.setVisible(two)
+        self.pair_box.setVisible(two)
+        self.table.setHorizontalHeaderLabels(["Video" + ("s (Camera 1 · Camera 2)" if two else ""), "Status", "Quality",
                                               "Layout NCC", "Details"])
         self.cam_box.blockSignals(True)
         self.cam_box.clear()
@@ -161,6 +181,7 @@ class BatchPage(Page):
             if n:
                 self._save()
                 self.msg.setText(f"The project's points changed: {n} videos will be searched again.")
+            self.find()
         probs = self._problems()
         self.problems.setText("<br>".join(probs))
         self.problems.setVisible(bool(probs))
@@ -235,22 +256,10 @@ class BatchPage(Page):
         files, _ = QFileDialog.getOpenFileNames(self, f"Camera {cam} videos", self.project.folder, VIDEO_FILTER)
         if not files:
             return
-        files = sorted(files)
         cams = self.project.camera_ids
-        if len(cams) == 1:
-            self.batch.items += [BatchItem([f]) for f in files]
-        else:
-            # pair in sorted order: fill the camera's slot of items that lack it, then add new items
-            j = cams.index(cam)
-            open_ = [it for it in self.batch.items if not it.videos[j]]
-            for f in files:
-                if open_:
-                    open_.pop(0).videos[j] = f
-                else:
-                    v = ["", ""]
-                    v[j] = f
-                    self.batch.items.append(BatchItem(v))
-        self._save()
+        add_videos(self.batch, cams.index(cam), files, len(cams))
+        if self._save():
+            self.find()
         self._refresh()
 
     def remove_selected(self):
@@ -275,16 +284,16 @@ class BatchPage(Page):
             if it.status == "tracked" and np.isfinite(it.tracked_pct):
                 text += f" ({it.tracked_pct:.0f} %)"
             ncc = " · ".join(f"{f.layout_ncc:.2f}" for f in it.found.values()) if it.found else ""
-            for c, v in enumerate((names, text, ncc, it.message)):
+            q, qcolor = QUALITY.get(it.quality, ("", theme.FG))
+            for c, v in enumerate((names, text, q, ncc, it.message)):
                 cell = QTableWidgetItem(v)
-                cell.setToolTip(v)
-                if c == 1:
-                    cell.setForeground(QColor(color))
+                cell.setToolTip((it.quality_note or "No problems found") if c == 2 and q else v)
+                if c in (1, 2):
+                    cell.setForeground(QColor(color if c == 1 else qcolor))
                 self.table.setItem(r, c, cell)
         busy = self.task is not None
         ok = not self._problems()
         ready = ok and any(all(it.videos) for it in items)
-        self.find_btn.setEnabled(ready and not busy)
         self.track_btn.setEnabled(ready and not (busy and self.batch.tracking))
         self.cancel_btn.setEnabled(busy)
         self.batch_box.setEnabled(not busy)
@@ -292,12 +301,16 @@ class BatchPage(Page):
         for b in self.add_btns:
             b.setEnabled(ok)
         self.open_btn.setEnabled(bool(self.batch and self.batch.folder and os.path.isdir(self.batch.folder)))
+        it = self.items[sel] if sel is not None and sel < len(items) else None
+        self.project_btn.setEnabled(not busy and it is not None and len(it.found) == len(self.project.camera_ids))
         if sel is not None and sel < len(items):
             self.table.selectRow(sel)
         if not busy and items:
             n = self.batch.counts()
-            self.msg.setText(f"{len(items)} videos: {n['tracked']} tracked, {n['found']} ready, {n['review']} need review, "
-                             f"{n['failed']} failed, {n['pending']} not searched yet.")
+            poor = sum(it.quality in ("warning", "problem") for it in items)
+            self.msg.setText(f"{len(items)} videos: {n['tracked']} tracked" + (f" ({poor} to check)" if poor else "")
+                             + f", {n['found']} ready, {n['review']} need review, {n['failed']} failed, "
+                             f"{n['pending']} not searched yet.")
 
     def _selected(self):
         rows = {i.row() for i in self.table.selectedIndexes()}
@@ -322,6 +335,7 @@ class BatchPage(Page):
         cams = self.project.camera_ids
         if cam not in cams:
             return
+        self._fill_pairs(it)
         path = it.videos[cams.index(cam)]
         if not path:
             return
@@ -332,9 +346,10 @@ class BatchPage(Page):
             return
         f = it.found.get(cam)
         if f is not None:
+            cur = self.pt_box.currentIndex()
             for i, (name, pt) in enumerate(zip(self.project.point_names, self.project.points)):
                 if i < len(f.xy) and np.all(np.isfinite(f.xy[i])):
-                    self.view.add_circle(f.xy[i, 0], f.xy[i, 1], f.size_px[i] / 2, pt.color, 1.5)
+                    self.view.add_circle(f.xy[i, 0], f.xy[i, 1], f.size_px[i] / 2, pt.color, 3.5 if i == cur else 1.5)
                     self.view.add_cross(f.xy[i, 0], f.xy[i, 1], pt.color, 10)
                     self.view.add_text(f.xy[i, 0] + f.size_px[i] / 2 + 3, f.xy[i, 1], f"{name} {f.point_ncc[i]:.2f}", pt.color)
         self.sel_info.setText(it.message if it.found else "Points not searched yet: press Find points.")
@@ -351,6 +366,12 @@ class BatchPage(Page):
             return
         i = self.pt_box.currentIndex()
         xy = np.array([x, y])
+        d = np.hypot(*(f.xy - xy).T)
+        d[~np.isfinite(d)] = np.inf
+        k = int(np.argmin(d))
+        if k != i and d[k] <= max(f.size_px[k] / 2, 6.0):   # on another point: pick it
+            self.pt_box.setCurrentIndex(k)
+            return
         pc = self.project.points[i].cam(cam)
         if pc.type == "marker":
             dxy, d, score = fit_disc(self._frame(it.videos[self.project.camera_ids.index(cam)]), xy, f.size_px[i])
@@ -358,11 +379,73 @@ class BatchPage(Page):
                 xy, f.size_px[i] = dxy, d
         f.xy[i] = xy
         it.status, it.message = "review", "corrected by hand: press Accept these points"
-        if i + 1 < self.pt_box.count():
-            self.pt_box.setCurrentIndex(i + 1)
+        if i + 1 < self.pt_box.count() and not np.all(np.isfinite(f.xy[i + 1])):
+            self.pt_box.setCurrentIndex(i + 1)        # placing points from scratch: on to the next one
         self._save()
         self._refresh()
         self.show_selected()
+
+    def _fill_pairs(self, it):
+        self.pair_box.clear()
+        if len(self.project.camera_ids) != 2:
+            return
+        for x in self.items:
+            if x.videos[1]:
+                self.pair_box.addItem(os.path.basename(x.videos[1]), x.videos[1])
+        self.pair_box.setCurrentIndex(self.pair_box.findData(it.videos[1]))
+        self.pair_box.setEnabled(self.task is None and it.status not in ("tracking", "tracked"))
+
+    def pair_again(self, i):
+        r = self._selected()
+        v = self.pair_box.itemData(i)
+        if r is None or not v or v == self.items[r].videos[1]:
+            return
+        try:
+            repair(self.batch, self.items[r], 1, v)
+        except ValueError as e:
+            self.msg.setText(str(e))
+            self.show_selected()
+            return
+        if self._save():
+            self.find()
+        self._refresh()
+        self.show_selected()
+
+    def open_result(self, r, _c=0):
+        it = self.items[r] if r < len(self.items) else None
+        if it is None or it.status != "tracked":
+            return
+        from stereotrack.core.results import RunResults
+        try:
+            self.ctx.results = RunResults.load(it.run_dir)
+        except Exception as e:  # noqa: BLE001
+            self.ctx.error("Could not open the run", e)
+            return
+        self._collect_runs()
+        self.ctx.results_changed.emit()
+        self.ctx.show_page("results")
+
+    def open_as_project(self):
+        from stereotrack.core.project import PROJECT_EXT, Project
+        r = self._selected()
+        if r is None or self.task is not None:
+            return
+        it = self.items[r]
+        path = os.path.join(self.batch.folder, it.label + PROJECT_EXT)
+        if not self.ctx.maybe_save():
+            return
+        try:
+            if os.path.isfile(path):                  # opened before: keep what was done there
+                p = Project.load(path)
+            else:
+                p = item_project(self.project, it)
+                p.name = it.label
+                p.runs = [it.run_dir] if it.status == "tracked" else []
+                p.save(path)
+        except Exception as e:  # noqa: BLE001
+            self.ctx.error("Could not open the video as a project", e)
+            return
+        self.ctx.set_project(p, "results" if p.runs else "points")
 
     def accept_points(self):
         r = self._selected()
@@ -382,7 +465,10 @@ class BatchPage(Page):
 
     # -- work ----------------------------------------------------------------------------------
     def find(self):
-        self._start(track=False)
+        """Search the videos not searched yet, in the background (no tracking)."""
+        b = self.batch
+        if self.task is None and b is not None and b.folder and b.next_item() is not None and not self._problems():
+            self._start(track=False)
 
     def track(self):
         if self.task is not None:                    # searching now: track as well, in the same run
@@ -395,7 +481,8 @@ class BatchPage(Page):
         p = self.project
         if not p.path and not self.ctx.save_project_as():
             return
-        self.ctx.save_project()
+        if track:
+            self.ctx.save_project()
         if not self._save():
             return
         b = self.batch
@@ -444,6 +531,7 @@ class BatchPage(Page):
     def _done(self, _):
         self._finish()
         self.bar.setValue(1000)
+        self.find()                                  # videos added just as the worker finished
         if self.isVisible():
             return
         n = self.batch.counts() if self.batch else {}
@@ -455,7 +543,7 @@ class BatchPage(Page):
         if msg != "Cancelled.":
             self.ctx.error("Batch stopped", msg, tb)
         else:
-            self.msg.setText("Stopped. Videos already tracked are kept; Track all continues with the rest.")
+            self.msg.setText("Stopped. Videos already tracked are kept; Start tracking continues with the rest.")
 
     def cancel(self):
         if self.task is not None:
@@ -478,6 +566,9 @@ class BatchPage(Page):
             return "todo", f"Running: {n['tracked']} of {len(b.items)} tracked"
         if n["review"]:
             return "warn", f"{n['review']} of {len(b.items)} need review"
+        poor = sum(it.quality == "problem" for it in b.items)
+        if poor:
+            return "warn", f"{poor} of {len(b.items)} tracked poorly"
         if n["tracked"] == len(b.items):
             return "done", f"{n['tracked']} videos tracked"
         return "todo", f"{n['tracked']} of {len(b.items)} tracked"
