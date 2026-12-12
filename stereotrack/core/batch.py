@@ -64,7 +64,7 @@ from scipy import ndimage
 from .discfit import DISC_MIN_NCC, fit_disc
 from .ncc import match_template
 from .tracker import make_templates
-from .video import count_frames, iter_frames
+from .video import VIDEO_EXTENSIONS, count_frames, iter_frames
 
 LAYOUT_TOL = 0.25        # tolerance on each point's place in the layout, fraction of its diameter
 BATCH_FILE = "batch.json"
@@ -127,17 +127,18 @@ class BatchItem:
     start: int | None = None                          # own frame range (end None = to the end); start None = the batch's
     end: int | None = None
     frame: int = 0                                    # the frame the points were found on: tracking starts there
+    name: str = ""                                    # its folder's name when added as a folder, else the video's
 
     @property
     def label(self) -> str:
-        return os.path.splitext(os.path.basename(next((v for v in self.videos if v), "video")))[0]
+        return self.name or os.path.splitext(os.path.basename(next((v for v in self.videos if v), "video")))[0]
 
     def to_dict(self, folder: str) -> dict:
         return {"videos": list(self.videos), "status": self.status, "message": self.message,
                 "found": {str(c): f.to_dict() for c, f in self.found.items()},
                 "run_dir": os.path.relpath(self.run_dir, folder) if self.run_dir else "", "tracked_pct": self.tracked_pct,
                 "quality": self.quality, "quality_note": self.quality_note, "start": self.start, "end": self.end,
-                "frame": self.frame}
+                "frame": self.frame, "name": self.name}
 
     @classmethod
     def from_dict(cls, d, folder: str) -> "BatchItem":
@@ -145,7 +146,7 @@ class BatchItem:
                  {int(c): Found.from_dict(f) for c, f in (d.get("found") or {}).items()},
                  os.path.normpath(os.path.join(folder, d["run_dir"])) if d.get("run_dir") else "",
                  float(d.get("tracked_pct", float("nan"))), d.get("quality", ""), d.get("quality_note", ""),
-                 d.get("start"), d.get("end"), int(d.get("frame", 0)))
+                 d.get("start"), d.get("end"), int(d.get("frame", 0)), d.get("name", ""))
         if it.status == "tracking":                   # interrupted (closed or crashed): track it again
             it.status, it.message = "found", "tracking was interrupted: will be tracked again"
         return it
@@ -295,6 +296,40 @@ def add_videos(batch: "Batch", slot: int, files: list[str], n_cams: int) -> None
             v = [""] * n_cams
             v[slot] = f
             batch.items.append(BatchItem(v))
+
+
+def _videos_in(folder: str) -> list[str]:
+    return sorted(os.path.join(folder, f) for f in os.listdir(folder)
+                  if f.lower().endswith(VIDEO_EXTENSIONS) and os.path.isfile(os.path.join(folder, f)))
+
+
+def add_folders(batch: "Batch", folders: list[str], n_cams: int) -> list[str]:
+    """Add one item per folder holding one trial's videos (Camera 1's first
+    in sorted order: cam1/cam2, L/R, left/right), named after the folder. A
+    folder without videos adds each of its subfolders instead, so the parent
+    of the trial folders can be picked. Returns why folders were skipped."""
+    have = {v for it in batch.items for v in it.videos}
+    skipped = []
+    for d in sorted(folders):
+        vids = _videos_in(d)
+        if not vids:
+            subs = sorted(os.path.join(d, f) for f in os.listdir(d) if os.path.isdir(os.path.join(d, f)))
+            subs = [s for s in subs if _videos_in(s)]
+            if subs:
+                skipped += add_folders(batch, subs, n_cams)
+            else:
+                skipped.append(f"{os.path.basename(d)}: no videos")
+            continue
+        name = os.path.basename(os.path.normpath(d))
+        if have.intersection(vids):
+            skipped.append(f"{name}: already in the batch")
+        elif n_cams == 1:
+            batch.items += [BatchItem([v], name=name if len(vids) == 1 else "") for v in vids]
+        elif len(vids) != n_cams:
+            skipped.append(f"{name}: {len(vids)} videos, not {n_cams}")
+        else:
+            batch.items.append(BatchItem(vids, name=name))
+    return skipped
 
 
 def repair(batch: "Batch", item: BatchItem, slot: int, video: str) -> None:

@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
                                QProgressBar, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, default_workers, first_frame, item_project,
+from stereotrack.core.batch import (Batch, BatchItem, add_folders, add_videos, batch_dir, default_workers, first_frame, item_project,
                                     list_batches, repair, work)
 from stereotrack.core.discfit import DISC_MIN_NCC, fit_disc
 
@@ -78,6 +78,12 @@ class BatchPage(Page):
             b = button("", primary=c == 1, icon="plus", slot=lambda _=False, c=c: self.add_videos(c))
             self.add_btns.append(b)
             top.addWidget(b)
+        self.folders_btn = button("Add folders…", icon="plus", slot=self.pick_folders,
+                                  tooltip="One folder per trial, holding its videos (Camera 1's first in sorted order). "
+                                          "Pick the folder that holds the trial folders to add them all, or drag "
+                                          "trial folders from Explorer onto this page.")
+        top.addWidget(self.folders_btn)
+        self.setAcceptDrops(True)
         self.remove_btn = button("Remove selected", slot=self.remove_selected)
         top.addWidget(self.remove_btn)
         self.pair_note = label("", dim=True, wrap=False)
@@ -199,8 +205,10 @@ class BatchPage(Page):
         for c, b in zip((1, 2), self.add_btns):
             b.setText(f"Add Camera {c} videos…" if two else "Add videos…")
             b.setVisible(c in p.camera_ids)
-        self.pair_note.setText("Paired by file name (camera tags like cam1/cam2 or L/R left out), else in sorted order."
-                               if two else "")
+        self.pair_note.setText("Videos pair by name" if two else "")
+        self.pair_note.setToolTip("Camera 1 and 2 videos added separately pair by file name (camera tags like cam1/cam2 "
+                                  "or L/R left out), else in sorted order. A trial folder pairs its own two videos."
+                                  if two else "")
         self.pair_label.setVisible(two)
         self.pair_box.setVisible(two)
         self.table.setHorizontalHeaderLabels(["Video" + ("s (Camera 1 · Camera 2)" if two else ""), "Status", "Quality",
@@ -326,6 +334,33 @@ class BatchPage(Page):
             self.find()
         self._refresh()
 
+    def pick_folders(self):
+        d = QFileDialog.getExistingDirectory(self, "Trial folder, or the folder holding them", self.project.folder)
+        if d:
+            self.add_folders([d])
+
+    def add_folders(self, folders):
+        n = len(self.batch.items)
+        skipped = add_folders(self.batch, folders, len(self.project.camera_ids))
+        added = len(self.batch.items) - n
+        self.msg.setText(f"Added {added} trial{'s' * (added != 1)}."
+                         + (f" Skipped {len(skipped)}: " + "; ".join(skipped) if skipped else ""))
+        self.msg.setToolTip("\n".join(skipped))
+        if added and self._save():
+            self.find()
+        self._refresh()
+
+    def dragEnterEvent(self, e):
+        if self.folders_btn.isEnabled() and e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        dirs = [u.toLocalFile() for u in e.mimeData().urls() if os.path.isdir(u.toLocalFile())]
+        if dirs:
+            self.add_folders(dirs)
+        else:
+            self.msg.setText("Drop trial folders here (videos: use the Add buttons).")
+
     def remove_selected(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
         busy = [r for r in rows if self.items[r].status == "tracking"]
@@ -343,7 +378,8 @@ class BatchPage(Page):
         items = self.items
         self.table.setRowCount(len(items))
         for r, it in enumerate(items):
-            names = " · ".join(os.path.basename(v) if v else "(missing)" for v in it.videos)
+            names = (f"{it.name}: " if it.name else "") + " · ".join(os.path.basename(v) if v else "(missing)"
+                                                                   for v in it.videos)
             text, color = STATUS.get(it.status, (it.status, theme.FG))
             if it.status == "tracked" and np.isfinite(it.tracked_pct):
                 text += f" ({it.tracked_pct:.0f} %)"
@@ -362,7 +398,7 @@ class BatchPage(Page):
         self.cancel_btn.setEnabled(busy)
         self.batch_box.setEnabled(not busy)
         self.new_btn.setEnabled(not busy)
-        for b in self.add_btns:
+        for b in self.add_btns + [self.folders_btn]:
             b.setEnabled(ok)
         self.open_btn.setEnabled(bool(self.batch and self.batch.folder and os.path.isdir(self.batch.folder)))
         it = self.items[sel] if sel is not None and sel < len(items) else None

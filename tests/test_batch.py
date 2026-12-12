@@ -5,7 +5,7 @@ import os
 import numpy as np
 import pytest
 
-from stereotrack.core.batch import (Batch, BatchItem, add_videos, batch_dir, find_points, first_frame, list_batches,
+from stereotrack.core.batch import (Batch, BatchItem, add_folders, add_videos, batch_dir, find_points, first_frame, list_batches,
                                    locate, references, repair, run_batch, work)
 from stereotrack.core.overlays import VideoWriter
 from stereotrack.core.project import PointCam, Project
@@ -164,6 +164,24 @@ def test_frames_and_parallel(batch_setup, tmp_path):
     b2 = Batch.load(b.folder)
     assert (b2.start, b2.end, b2.items[2].start, b2.items[0].frame) == (2, 25, 0, 4)
     assert b2.set_range(None, 3, 25) == 0                # tracked videos are not searched again
+
+
+def test_trial_folders(tmp_path):
+    """One trial per folder, named after it, Camera 1's video first; the
+    parent of the trial folders adds them all; odd folders are skipped."""
+    for d, files in {"circ_test01": ["circNew_test01_cam2.mp4", "circNew_test01_cam1.mp4", "notes.txt"],
+                     "tri_test01": ["a_cam1.MP4", "a_cam2.mp4"], "odd": ["only_cam1.mp4"], "empty": []}.items():
+        os.makedirs(tmp_path / "all" / d)
+        for f in files:
+            (tmp_path / "all" / d / f).write_bytes(b"")
+    b = Batch(str(tmp_path / "B"), ["a"])
+    skipped = add_folders(b, [str(tmp_path / "all")], 2)
+    assert [it.label for it in b.items] == ["circ_test01", "tri_test01"]
+    assert [os.path.basename(v) for v in b.items[0].videos] == ["circNew_test01_cam1.mp4", "circNew_test01_cam2.mp4"]
+    assert skipped == ["odd: 1 videos, not 2"]
+    assert add_folders(b, [str(tmp_path / "all" / "tri_test01")], 2) == ["tri_test01: already in the batch"]
+    b.save()
+    assert [it.label for it in Batch.load(b.folder).items] == ["circ_test01", "tri_test01"]
 
 
 def test_pairing_by_name(batch_setup, tmp_path):

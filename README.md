@@ -31,7 +31,9 @@ fail a check are marked *needs review*: on the Batch page click a point to pick 
 accept, or remove the video. The points are searched as soon as videos are added; *Start tracking* tracks the found ones.
 Two cameras' videos are paired by file name with the camera tag left out (`trial01_cam1` / `trial01_cam2`, L/R,
 left/right, or the same name in two folders), else in sorted order; a pairing can be changed on the page, and pairs of
-different lengths go to review. Each tracked video gets a quality grade from the run's diagnosis; double-click it to
+different lengths go to review. With one folder per trial, *Add folders…* (or dragging the trial folders onto the
+page, or giving folders on the command line) adds each folder's videos as one trial named after the folder, Camera
+1's first in sorted order; picking the folder that holds the trial folders adds them all. Each tracked video gets a quality grade from the run's diagnosis; double-click it to
 open it in Results, or *Open as project* to work on it alone. The batch is saved in its folder (`batch.json`) after
 every change and runs in the background, so the other steps stay usable while it works; reopening the project brings it
 back, and *Start tracking* continues where it stopped. A video accepted while the batch runs joins the queue, and

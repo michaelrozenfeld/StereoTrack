@@ -50,21 +50,30 @@ def cmd_run(a):
 
 def cmd_batch(a):
     """The project's points found in each video and tracked (see core/batch.py).
-    Two cameras: the videos are Camera 1's and --cam2 Camera 2's, paired in sorted order."""
-    from .core.batch import BatchItem, batch_dir, run_batch
+    Two cameras: the videos are Camera 1's and --cam2 Camera 2's, paired in sorted order.
+    Folders instead of videos: one trial per folder (see core.batch.add_folders)."""
+    from .core.batch import Batch, BatchItem, add_folders, batch_dir, run_batch
     from .core.project import Project
     p = Project.load(a.project)
     if a.no_videos:
         p.run_settings.trackingVideos = False
         p.run_settings.flaggedVideo = False
-    cam1 = sorted(a.videos)
-    if len(p.camera_ids) == 2:
+    dirs = [v for v in a.videos if os.path.isdir(v)]
+    if dirs:
+        if len(dirs) < len(a.videos) or a.cam2:
+            sys.exit("Give either trial folders or videos, not both.")
+        b = Batch("", p.point_names)
+        for why in add_folders(b, dirs, len(p.camera_ids)):
+            print(f"Skipped {why}")
+        items = b.items
+    elif len(p.camera_ids) == 2:
+        cam1 = sorted(a.videos)
         cam2 = sorted(a.cam2 or [])
         if len(cam2) != len(cam1):
             sys.exit(f"Two cameras: give as many --cam2 videos as Camera 1 videos ({len(cam1)}).")
         items = [BatchItem([v1, v2]) for v1, v2 in zip(cam1, cam2)]
     else:
-        items = [BatchItem([v]) for v in cam1]
+        items = [BatchItem([v]) for v in sorted(a.videos)]
     os.makedirs(p.runs_dir, exist_ok=True)
     out = batch_dir(p)
     run_batch(p, items, out, _progress, track_review=a.track_review, workers=a.workers)
@@ -131,7 +140,7 @@ def main(argv=None):
     r.set_defaults(fn=cmd_run)
     b = sub.add_parser("batch", help="find the project's points in many videos and track them all")
     b.add_argument("project")
-    b.add_argument("videos", nargs="+", help="videos (Camera 1's with two cameras)")
+    b.add_argument("videos", nargs="+", help="videos (Camera 1's with two cameras), or trial folders holding them")
     b.add_argument("--cam2", nargs="+", help="Camera 2 videos, paired with Camera 1's in sorted order")
     b.add_argument("--track-review", action="store_true", help="also track videos whose points were not found confidently")
     b.add_argument("--no-videos", action="store_true")
